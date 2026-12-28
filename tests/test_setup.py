@@ -30,7 +30,11 @@ if home.name != "host":
 if args == ["login", "--status"]:
     if not session.exists():
         sys.exit("Error: not signed in")
-    print("signed in")
+    if "NO_EMAIL" in os.environ:
+        print("Signed in with another method.")
+    else:
+        print(f"Signed in as user+{session.read_text()}@example.org (Google OAuth).",
+              file=sys.stderr if "TO_STDERR" in os.environ else sys.stdout)
 elif args[0:1] == ["login"]:
     if "CANCEL" in os.environ:
         sys.exit(12)
@@ -82,7 +86,9 @@ class SetupTest(unittest.TestCase):
         self.assertEqual((self.home / ".zshrc").read_text().count("# cli-accounts"), 1)
         self.assertEqual((self.bin / "agy").read_text(), FAKE)
         self.assertEqual(self.call("agy", "--version"), "1 --version")
-        self.assertEqual(self.call("agy-use", "list"), "* 1 (active)")
+        self.assertEqual(
+            self.call("agy-use", "list"), "* 1  user+1@example.org (active)"
+        )
         self.assertIn("No saved", self.call("codex-use", "list"))
 
     def test_no_overwrite(self):
@@ -121,6 +127,20 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.call("agy"), "4")
         self.call("agy-use", "1")
         self.assertEqual(self.call("agy"), "1")
+
+    def test_agy_email(self):
+        self.call("setup", "install", "agy")
+        self.call("setup", "add", "agy", "2")
+        self.call("agy-use", "2")
+        self.call("agy-use", "save", "work")
+        for command in ("list", "quota"):
+            output = self.call("agy-use", command, TO_STDERR="1")
+            self.assertIn("1  user+1@example.org", output)
+            self.assertIn("* 2  user+2@example.org (active) [work]", output)
+        self.assertNotIn("user+1@", self.call("agy-use", "quota", "work"))
+        self.assertIn("email unavailable", self.call("agy-use", "ls", NO_EMAIL="1"))
+        (self.home / "mock-login").unlink()
+        self.assertIn("1  signed out", self.call("agy-use", "list"))
 
     def test_codex(self):
         self.call("setup", "install", "codex")

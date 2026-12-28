@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Switch Antigravity CLI profiles without exporting keyring credentials.
 
-  agy-use list                       List profiles (* is active)
+  agy-use list                       List profiles and emails (* is active)
   agy-use login NAME [--no-browser]   Sign in without changing the active profile
   agy-use NAME [--restart]           Select a profile for new agy processes
-  agy-use quota [NAME]               Show native agy usage for one or all profiles
+  agy-use quota [NAME]               Show email and usage for one or all profiles
   agy-use save NAME                  Name the current login (alias, not a copy)
   agy-use run [ARGS...]              Run agy with the current selection
 
@@ -114,6 +114,8 @@ def check(target, *args):
     except subprocess.TimeoutExpired:
         return False, "agy timed out"
     output = result.stdout.strip() if result.returncode == 0 else result.stderr.strip()
+    if args == ("login", "--status") and result.returncode == 0:
+        output = result.stdout + "\n" + result.stderr
     return result.returncode == 0, output or "No response from agy"
 
 
@@ -143,15 +145,39 @@ def login(name, flags):
     print(f"Saved profile {name}. Switch with: agy-use {name}")
 
 
-def quota(names, active):
-    def usage(name):
-        return check(resolve(name), "usage")
+def identity(name):
+    ok, status = check(name, "login", "--status")
+    if not ok:
+        if "not signed in" in status.lower() and "failed to load" not in status.lower():
+            return "signed out"
+        return "status unavailable"
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", status)
+    match = re.search(
+        r"\bsigned in as\s+([^\s@<>(),]+@[^\s@<>(),]+)", clean, re.IGNORECASE
+    )
+    return match.group(1).rstrip(".") if match else "email unavailable"
 
+
+def show(names, active, usage):
+    aliases = {p.name: read_name(p) for p in ALIASES.iterdir()}
     failed = False
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for name, (ok, message) in zip(names, pool.map(usage, names)):
-            print(f"{'*' if name == active else ' '} {name}\n{message}")
-            failed |= not ok
+        identities = pool.map(identity, names)
+        # Start slow usage calls in parallel, then print each identity before waiting.
+        requests = (
+            {name: pool.submit(check, name, "usage") for name in names} if usage else {}
+        )
+        for name, email in zip(names, identities):
+            marker = "*" if name == active else " "
+            suffix = " (active)" if name == active else ""
+            labels = sorted(k for k, v in aliases.items() if v == name)
+            if labels:
+                suffix += " [" + ", ".join(labels) + "]"
+            print(f"{marker} {name}  {email}{suffix}", flush=True)
+            if usage:
+                ok, message = requests[name].result()
+                print(message, flush=True)
+                failed |= not ok
     return int(failed)
 
 
@@ -172,16 +198,9 @@ def main(args):
         active = resolve(read_name(ACTIVE, "1"))
         names = sorted(profiles(), key=lambda s: (0, int(s)) if s.isdigit() else (1, s))
         if cmd in ("quota", "status") and len(rest) <= 1:
-            return quota([resolve(rest[0])] if rest else names, active)
+            return show([resolve(rest[0])] if rest else names, active, usage=True)
         if cmd in ("list", "ls") and not rest:
-            aliases = {p.name: read_name(p) for p in ALIASES.iterdir()}
-            for name in names:
-                suffix = " (active)" if name == active else ""
-                labels = sorted(k for k, v in aliases.items() if v == name)
-                if labels:
-                    suffix += " [" + ", ".join(labels) + "]"
-                print(f"{'*' if name == active else ' '} {name}{suffix}")
-            return
+            return show(names, active, usage=False)
         raise SystemExit(__doc__)
 
     with (DATA / "lock").open("a") as lock:
