@@ -1,0 +1,149 @@
+"""End-to-end checks using disposable homes and fake vendor CLIs."""
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FAKE = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if Path(sys.argv[0]).name == "codex":
+    if args[0] == "login":
+        if "CANCEL" in os.environ:
+            sys.exit(12)
+        assert 'cli_auth_credentials_store="file"' in args
+        (Path(os.environ["CODEX_HOME"]) / "auth.json").write_text(
+            json.dumps({"OPENAI_API_KEY": "fixture-" + str(os.getpid())}))
+    else:
+        assert args == ["app-server", "daemon", "restart"]
+        print("restarted")
+    sys.exit()
+home = Path.home()
+session = home / "mock-login"
+if home.name != "host":
+    assert os.environ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
+    assert os.environ["XDG_CONFIG_HOME"] == str(home / ".config")
+    assert home.stat().st_mode & 0o777 == 0o700
+if args == ["login", "--status"]:
+    if not session.exists():
+        sys.exit("Error: not signed in")
+    print("signed in")
+elif args[0:1] == ["login"]:
+    if "CANCEL" in os.environ:
+        sys.exit(12)
+    session.write_text(home.name)
+else:
+    print(session.read_text(), *args)
+"""
+
+
+class SetupTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "host"
+        self.bin = self.home / ".local/bin"
+        self.bin.mkdir(parents=True)
+        self.data = self.home / ".local/share/agy-use"
+        self.codex = self.home / ".codex"
+        self.codex.mkdir()
+        self.env = {
+            "HOME": str(self.home),
+            "SHELL": "/bin/zsh",
+            "PATH": f"{self.data}/bin:{self.bin}:/usr/bin:/bin",
+            "TMPDIR": tmp.name,
+        }
+        for name in ("codex", "agy"):
+            file = self.bin / name
+            file.write_text(FAKE)
+            file.chmod(0o755)
+        (self.home / "mock-login").write_text("1")
+
+    def call(self, program, *args, stdin="", fail=False, **env):
+        process = subprocess.run(
+            [ROOT / "setup" if program == "setup" else program, *args],
+            cwd=self.home,
+            env=self.env | env,
+            timeout=15,
+            input=stdin,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(process.returncode != 0, fail, (program, args, process))
+        return process.stdout.strip()
+
+    def test_install(self):
+        self.call("setup", "install")
+        self.call("setup", "install")
+        self.assertEqual((self.home / ".zshrc").read_text().count("# cli-accounts"), 1)
+        self.assertEqual((self.bin / "agy").read_text(), FAKE)
+        self.assertEqual(self.call("agy", "--version"), "1 --version")
+        self.assertEqual(self.call("agy-use", "list"), "* 1 (active)")
+        self.assertIn("No saved", self.call("codex-use", "list"))
+
+    def test_no_overwrite(self):
+        old = self.bin / "codex-use"
+        old.write_text("keep this")
+        self.call("setup", "install", "codex", "--shell", "none")
+        self.assertEqual(old.read_text(), "keep this")
+        self.assertFalse((self.home / ".zshrc").exists())
+        self.call("setup", "install", "codex", "--replace", "--shell", "bash")
+        self.assertTrue((self.home / ".bashrc").exists())
+        (backup,) = (self.home / ".local/share/cli-accounts-backups").iterdir()
+        self.assertEqual(backup.read_text(), "keep this")
+        self.assertEqual(old.read_bytes(), (ROOT / "bin/codex-use").read_bytes())
+
+    def test_guided(self):
+        (self.codex / "auth.json").write_text('{"OPENAI_API_KEY":"fixture"}')
+        self.call("setup", stdin="both\n2 3\n1\n2\n")
+        self.assertIn("3", self.call("agy-use", "list"))
+        self.assertIn("* 1 (active)", self.call("codex-use", "list"))
+        self.assertIn("2", self.call("codex-use", "list"))
+
+    def test_agy(self):
+        self.call("setup", "install", "agy")
+        self.call("setup", "add", "agy", "2", "3", "4", "5")
+        self.assertEqual(self.call("agy"), "1")
+        self.call("agy-use", "4")
+        self.assertEqual(self.call("agy", "models"), "4 models")
+        self.assertEqual(self.call("agy-use", "quota").count("usage"), 5)
+        self.call("agy-use", "save", "work")
+        self.assertIn("4 server restart", self.call("agy-use", "work", "--restart"))
+        self.call("agy-use", "login", "4", fail=True)
+        self.call("agy-use", "login", "6", CANCEL="1", fail=True)
+        self.assertNotIn("6", self.call("agy-use", "list"))
+        (self.data / "profiles/3/mock-login").unlink()
+        self.call("agy-use", "3", fail=True)
+        self.assertEqual(self.call("agy"), "4")
+        self.call("agy-use", "1")
+        self.assertEqual(self.call("agy"), "1")
+
+    def test_codex(self):
+        self.call("setup", "install", "codex")
+        self.call("setup", "add", "codex", "1", "2", "3", "4", "5")
+        active = self.codex / "auth.json"
+        self.assertFalse(active.exists())
+        self.call("codex-use", "2")
+        self.assertEqual(active.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.codex / "accounts").stat().st_mode & 0o777, 0o700)
+        self.assertIn("* 2 (active)", self.call("codex-use", "list"))
+        saved = active.read_bytes()
+        self.call("codex-use", "login", "2", fail=True)
+        self.call("codex-use", "login", "2", "--replace", CANCEL="1", fail=True)
+        self.assertEqual((self.codex / "accounts/2.json").read_bytes(), saved)
+        self.assertIn("restarted", self.call("codex-use", "1", "--restart"))
+        self.assertNotEqual(active.read_bytes(), saved)
+        self.call("codex-use", "save", "work")
+        self.assertEqual(
+            (self.codex / "accounts/work.json").read_bytes(), active.read_bytes()
+        )
+
+    def test_bad_names(self):
+        self.call("setup", "install")
+        for command in ("agy-use", "codex-use"):
+            for name in ("../escape", "list", "/tmp/escape"):
+                self.call(command, "login", name, fail=True)

@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Manage local Codex file logins.
+
+  codex-use login NAME [--replace] [--device-auth]
+  codex-use save NAME [--replace]
+  codex-use list
+  codex-use NAME [--restart]
+  codex-use quota [NAME]
+
+Save the current sign-in before switching for the first time.
+--restart calls the installed Codex app-server daemon restart command.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+ACTIVE = ROOT / "auth.json"
+ACCOUNTS = ROOT / "accounts"
+RESERVED = {"list", "ls", "save", "login", "quota", "status", "help"}
+
+
+def profile(name):
+    if name in RESERVED or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
+        raise SystemExit("Invalid or reserved profile name.")
+    return ACCOUNTS / (name + ".json")
+
+
+def read_auth(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Expected a regular login file at {path}")
+    raw = path.read_bytes()
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not (
+        data.get("tokens") or data.get("OPENAI_API_KEY")
+    ):
+        raise ValueError(f"Unrecognized login in {path}")
+    return raw
+
+
+def write_auth(dest, raw, replace):
+    if dest.is_symlink():
+        raise SystemExit(f"Refusing to replace a symlink at {dest}")
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+        try:
+            tmp.write(raw)
+            tmp.flush()
+            if replace:
+                os.replace(tmp.name, dest)
+            else:
+                os.link(tmp.name, dest)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def add(command, name, flags):
+    dest = profile(name)
+    replace = "--replace" in flags
+    if dest.exists() and not replace:
+        raise SystemExit(f"Profile {name} exists. Use --replace to update it.")
+    if command == "save":
+        raw = read_auth(ACTIVE)
+    else:
+        with tempfile.TemporaryDirectory(prefix="codex-use-") as home:
+            args = ["codex", "login", "-c", 'cli_auth_credentials_store="file"']
+            if "--device-auth" in flags:
+                args.append("--device-auth")
+            subprocess.run(args, env=dict(os.environ, CODEX_HOME=home), check=True)
+            raw = read_auth(Path(home) / "auth.json")
+    write_auth(dest, raw, replace)
+    print(f"Saved profile {name}.")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def window(value):
+    if not value or value.get("used_percent") is None:
+        return "unknown"
+    left = f"{100 - value['used_percent']:g}%"
+    seconds = value.get("reset_after_seconds")
+    if seconds is None:
+        return left
+    hours, minutes = divmod(max(0, int(seconds)) // 60, 60)
+    return f"{left} (resets in {hours}h {minutes}m)"
+
+
+def quota(raw):
+    tokens = json.loads(raw).get("tokens") or {}
+    if not tokens.get("access_token") or not tokens.get("account_id"):
+        raise ValueError("Quota requires a ChatGPT login")
+    req = urllib.request.Request(
+        "https://chatgpt.com/backend-api/wham/usage",
+        headers={
+            "Authorization": "Bearer " + tokens["access_token"],
+            "ChatGPT-Account-Id": tokens["account_id"],
+            "User-Agent": "codex-cli",
+        },
+    )
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=12) as response:
+        limits = json.load(response).get("rate_limit") or {}
+    return f"5h left {window(limits.get('primary_window'))} | week left {window(limits.get('secondary_window'))}"
+
+
+def show(usage, names):
+    files = [profile(names[0])] if names else sorted(ACCOUNTS.glob("*.json"))
+    if not files:
+        print("No saved accounts. Run codex-use save 1 or codex-use login 1.")
+        return 0
+    active = (
+        ACTIVE.read_bytes() if ACTIVE.is_file() and not ACTIVE.is_symlink() else None
+    )
+    failed = False
+    for path in files:
+        try:
+            raw = read_auth(path)
+            label = f"* {path.stem} (active)" if raw == active else f"  {path.stem}"
+            print(f"{label}  {quota(raw)}" if usage else label)
+        except urllib.error.HTTPError as exc:
+            print(f"  {path.stem}  HTTP {exc.code}")
+            failed = True
+        except (OSError, ValueError, AttributeError, TypeError):
+            print(f"  {path.stem}  Could not read profile or usage.")
+            failed = True
+    return int(failed)
+
+
+def main(args):
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        return
+    os.umask(0o077)
+    command, *rest = args
+    if ACCOUNTS.is_symlink():
+        raise SystemExit("The accounts directory cannot be a symlink.")
+    if command in ("list", "ls") and not rest:
+        return show(False, [])
+    if command in ("quota", "status") and len(rest) <= 1:
+        return show(True, rest)
+    if command in ("login", "save") and rest:
+        allowed = (
+            {"--replace", "--device-auth"} if command == "login" else {"--replace"}
+        )
+        if set(rest[1:]) <= allowed:
+            return add(command, rest[0], rest[1:])
+    if command in RESERVED or rest not in ([], ["--restart"]):
+        raise SystemExit(__doc__)
+    raw = read_auth(profile(command))
+    write_auth(ACTIVE, raw, True)
+    print(f"Selected profile {command} for new Codex sessions.", flush=True)
+    if rest:
+        subprocess.run(["codex", "app-server", "daemon", "restart"], check=True)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError) as exc:
+        sys.exit(f"codex-use: {exc}")
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)
+    except KeyboardInterrupt:
+        sys.exit(130)

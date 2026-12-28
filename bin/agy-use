@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Switch Antigravity CLI profiles without exporting keyring credentials.
+
+  agy-use list                       List profiles (* is active)
+  agy-use login NAME [--no-browser]   Sign in without changing the active profile
+  agy-use NAME [--restart]           Select a profile for new agy processes
+  agy-use quota [NAME]               Show native agy usage for one or all profiles
+  agy-use save NAME                  Name the current login (alias, not a copy)
+  agy-use run [ARGS...]              Run agy with the current selection
+
+Profile 1 follows the original agy sign-in. Extra profiles use private homes
+with file-based sign-in, separate settings, servers and conversation history.
+Existing sessions stay on their original profile. Use agy-use login NAME to
+sign in again after signing out. Aliases share the same sign-in and sign-out.
+"""
+
+import fcntl
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+DATA = Path.home() / ".local/share/agy-use"
+PROFILES = DATA / "profiles"
+ALIASES = DATA / "aliases"
+ACTIVE = DATA / "active"
+RESERVED = {"list", "ls", "login", "save", "quota", "status", "help", "run"}
+
+
+def validate(name):
+    if name in RESERVED or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", name):
+        raise SystemExit("Use a non-reserved profile name, e.g. 2 or work.")
+    return name
+
+
+def read_name(path, default=None):
+    try:
+        return validate(path.read_text().strip())
+    except FileNotFoundError:
+        return default
+
+
+def write_name(path, value):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
+        tmp.write(value + "\n")
+    os.replace(tmp.name, path)
+
+
+def profiles():
+    names = {"1"}
+    if PROFILES.is_dir():
+        for home in PROFILES.iterdir():
+            if (home / ".signed-in").is_file():
+                names.add(validate(home.name))
+    return names
+
+
+def resolve(name):
+    target = read_name(ALIASES / validate(name), name)
+    if target != "1" and not (PROFILES / target / ".signed-in").is_file():
+        raise SystemExit(f"Unknown profile. Run: agy-use login {name}")
+    return target
+
+
+def native():
+    # Ignore the launcher, even when it is first on PATH.
+    launcher = DATA / "bin/agy"
+    for directory in [Path.home() / ".local/bin", *os.get_exec_path()]:
+        candidate = Path(directory) / "agy"
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        if candidate.resolve() not in (
+            launcher.resolve(),
+            Path(__file__).resolve(),
+        ):
+            return candidate.absolute()
+    raise SystemExit("Install the Antigravity CLI first. Cannot find agy.")
+
+
+def environment(target):
+    env = os.environ.copy()
+    if target != "1":
+        home = PROFILES / target
+        # agy 1.6.4 reuses the desktop keyring even across distinct HOME paths.
+        env.update(
+            HOME=str(home),
+            AGY_CLI_FORCE_FILE_TOKEN_STORAGE="1",
+            XDG_CONFIG_HOME=str(home / ".config"),
+            XDG_DATA_HOME=str(home / ".local/share"),
+            XDG_STATE_HOME=str(home / ".local/state"),
+            XDG_CACHE_HOME=str(home / ".cache"),
+        )
+    return env
+
+
+def run(target, args):
+    binary = native()
+    os.execve(binary, [str(binary), *args], environment(target))
+
+
+def check(target, *args):
+    try:
+        result = subprocess.run(
+            [native(), *args],
+            env=environment(target),
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=45,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "agy timed out"
+    output = result.stdout.strip() if result.returncode == 0 else result.stderr.strip()
+    return result.returncode == 0, output or "No response from agy"
+
+
+def login(name, flags):
+    if (ALIASES / name).exists():
+        raise SystemExit(f"Use the original name: agy-use login {resolve(name)}")
+    home = PROFILES / name
+    if name != "1":
+        home.mkdir(mode=0o700, exist_ok=True)
+    ok, message = check(name, "login", "--status")
+    if ok:
+        if name != "1" and not (home / ".signed-in").exists():
+            raise SystemExit(
+                "Unexpected existing sign-in in an unregistered profile. Login cancelled."
+            )
+        raise SystemExit(
+            f"Profile {name} is already signed in. Use a new name to add an account."
+        )
+    if "not signed in" not in message.lower() or "failed to load" in message.lower():
+        raise SystemExit(message)
+    subprocess.run([native(), "login", *flags], env=environment(name), check=True)
+    ok, message = check(name, "login", "--status")
+    if not ok:
+        raise SystemExit(message)
+    if name != "1":
+        (home / ".signed-in").touch(mode=0o600)
+    print(f"Saved profile {name}. Switch with: agy-use {name}")
+
+
+def quota(names, active):
+    def usage(name):
+        return check(resolve(name), "usage")
+
+    failed = False
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for name, (ok, message) in zip(names, pool.map(usage, names)):
+            print(f"{'*' if name == active else ' '} {name}\n{message}")
+            failed |= not ok
+    return int(failed)
+
+
+def main(args):
+    if Path(sys.argv[0]).name == "agy":
+        args = ["run", *args]
+    if not args or args[0] in ("help", "--help", "-h"):
+        print(__doc__)
+        return
+    cmd, *rest = args
+    if cmd == "run":
+        run(resolve(read_name(ACTIVE, "1")), rest)
+
+    os.umask(0o077)
+    for directory in (DATA, PROFILES, ALIASES):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if cmd in ("list", "ls", "quota", "status"):
+        active = resolve(read_name(ACTIVE, "1"))
+        names = sorted(profiles(), key=lambda s: (0, int(s)) if s.isdigit() else (1, s))
+        if cmd in ("quota", "status") and len(rest) <= 1:
+            return quota([resolve(rest[0])] if rest else names, active)
+        if cmd in ("list", "ls") and not rest:
+            aliases = {p.name: read_name(p) for p in ALIASES.iterdir()}
+            for name in names:
+                suffix = " (active)" if name == active else ""
+                labels = sorted(k for k, v in aliases.items() if v == name)
+                if labels:
+                    suffix += " [" + ", ".join(labels) + "]"
+                print(f"{'*' if name == active else ' '} {name}{suffix}")
+            return
+        raise SystemExit(__doc__)
+
+    with (DATA / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Another agy-use login or switch is running.")
+        if cmd == "login" and rest and rest[1:] in ([], ["--no-browser"]):
+            return login(validate(rest[0]), rest[1:])
+        if cmd == "save" and len(rest) == 1:
+            name = validate(rest[0])
+            active = resolve(read_name(ACTIVE, "1"))
+            if (
+                name in profiles()
+                or (ALIASES / name).exists()
+                or (PROFILES / name).exists()
+            ):
+                raise SystemExit(f"Profile name {name} already exists.")
+            write_name(ALIASES / name, active)
+            print(f"{name} now refers to profile {active}.")
+            return
+        if cmd in RESERVED or rest not in ([], ["--restart"]):
+            raise SystemExit(__doc__)
+        target = resolve(cmd)
+        ok, message = check(target, "login", "--status")
+        if not ok:
+            raise SystemExit(f"Selection unchanged. {message}")
+        write_name(ACTIVE, target)
+        print(f"Selected profile {target} for new agy sessions.", flush=True)
+    if rest:
+        run(target, ["server", "restart"])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)
+    except OSError as exc:
+        sys.exit(f"agy-use: {exc}")
+    except KeyboardInterrupt:
+        sys.exit(130)

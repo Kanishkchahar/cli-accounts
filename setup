@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Install the account helpers or add named profiles with the vendor CLIs."""
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parent / "bin"
+HOME = Path.home()
+BIN = HOME / ".local/bin"
+SHIM = HOME / ".local/share/agy-use/bin/agy"
+BACKUPS = HOME / ".local/share/cli-accounts-backups"
+TOOLS = ("agy", "codex")
+
+
+def install_file(name, replace):
+    source = SOURCE / name
+    dest = BIN / name
+    if dest.is_symlink():
+        raise SystemExit(f"Existing symlink at {dest}. Leaving it untouched.")
+    if dest.exists():
+        if dest.read_bytes() == source.read_bytes() and os.access(dest, os.X_OK):
+            print(f"{name} is up to date.")
+            return
+        if not replace:
+            print(f"Keeping existing {dest}. To update with a backup, use --replace.")
+            return
+        with tempfile.NamedTemporaryFile(
+            prefix=name + "-", dir=BACKUPS, delete=False
+        ) as backup:
+            backup.write(dest.read_bytes())
+            print(f"Backed up {name} to {backup.name}")
+    with tempfile.NamedTemporaryFile(dir=BIN, delete=False) as temp:
+        temp.write(source.read_bytes())
+    os.chmod(temp.name, 0o755)
+    os.replace(temp.name, dest)
+    print(f"Installed {dest}")
+
+
+def shell_path(shell, agy):
+    paths = ["$HOME/.local/bin"]
+    if agy:
+        paths.append("$HOME/.local/share/agy-use/bin")
+    if shell == "auto":
+        shell = Path(os.environ.get("SHELL", "")).name
+    if shell not in ("zsh", "bash"):
+        print(
+            'Add to your shell: export PATH="' + ":".join(reversed(paths)) + ':$PATH"'
+        )
+        return
+    rc = HOME / f".{shell}rc"
+    current = rc.read_text() if rc.exists() else ""
+    line = 'export PATH="' + ":".join(reversed(paths)) + ':$PATH"'
+    if line in current.splitlines() or (
+        agy and 'path=("$HOME/.local/share/agy-use/bin" $path)' in current
+    ):
+        return
+    if not agy and "$HOME/.local/bin" in current:
+        return
+    with rc.open("a") as output:
+        output.write("\n# cli-accounts\n" + line + "\n")
+    print(f"Updated {rc}. Open a new terminal to use the commands.")
+
+
+def install(tools, shell, replace):
+    BIN.mkdir(parents=True, exist_ok=True)
+    if replace:
+        BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if (
+        "agy" in tools
+        and (SHIM.is_symlink() or SHIM.exists())
+        and SHIM.resolve() != (BIN / "agy-use").resolve()
+    ):
+        raise SystemExit(f"Launcher path occupied: {SHIM}")
+    for tool in tools:
+        install_file(tool + "-use", replace)
+    if "agy" in tools:
+        SHIM.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not SHIM.is_symlink():
+            SHIM.symlink_to("../../../bin/agy-use")
+    shell_path(shell, "agy" in tools)
+
+
+def helper(tool, *args):
+    subprocess.run([SOURCE / (tool + "-use"), *args], check=True)
+
+
+def add(tool, names):
+    for name in names:
+        print(f"\nSigning in to {tool} profile {name}", flush=True)
+        helper(tool, "login", name)
+    helper(tool, "list")
+
+
+def guided():
+    print("Set up CLI accounts\nChoose agy, codex or both.")
+    choice = input("Which helpers? [both] ").strip().lower() or "both"
+    if choice not in (*TOOLS, "both"):
+        raise SystemExit("Choose agy, codex or both.")
+    tools = TOOLS if choice == "both" else [choice]
+    install(tools, "auto", False)
+    for tool in tools:
+        print(f"\n{tool} profiles", flush=True)
+        helper(tool, "list")
+        if tool == "codex":
+            name = input("Name for your current Codex login [Enter to skip]: ").strip()
+            if name:
+                helper(tool, "save", name)
+        else:
+            print(
+                "Profile 1 uses your regular agy login. Include 1 only if signed out."
+            )
+        names = input("New login names, separated by spaces [Enter to skip]: ").split()
+        if names:
+            add(tool, names)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__ + " Run without arguments for guided setup."
+    )
+    commands = parser.add_subparsers(dest="action")
+    installer = commands.add_parser(
+        "install", help="Install helpers without signing in"
+    )
+    installer.add_argument("tool", choices=(*TOOLS, "both"), nargs="?", default="both")
+    installer.add_argument(
+        "--shell", choices=("auto", "bash", "zsh", "none"), default="auto"
+    )
+    installer.add_argument(
+        "--replace",
+        action="store_true",
+        help="Back up and update existing helper scripts",
+    )
+    login = commands.add_parser("add", help="Sign in to new profiles in sequence")
+    login.add_argument("tool", choices=TOOLS)
+    login.add_argument("names", nargs="+")
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.action == "install":
+        install(TOOLS if args.tool == "both" else [args.tool], args.shell, args.replace)
+    elif args.action == "add":
+        add(args.tool, args.names)
+    else:
+        guided()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)
+    except OSError as exc:
+        sys.exit(f"setup: {exc}")
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("Setup stopped.")
