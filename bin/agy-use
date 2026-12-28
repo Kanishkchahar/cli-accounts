@@ -18,6 +18,7 @@ import fcntl
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,24 @@ def native():
         ):
             return candidate.absolute()
     raise SystemExit("Install the Antigravity CLI first. Cannot find agy.")
+
+
+def report_selection(target):
+    print(f"Selected profile {target} for new agy sessions.", flush=True)
+    launcher = DATA / "bin/agy"
+    command = shutil.which("agy")
+    if command and launcher.is_file() and launcher.samefile(command):
+        return
+    print(
+        "Warning: this terminal's PATH bypasses the agy-use launcher.\n"
+        "Run 'agy-use run' to start the selected profile now.",
+        file=sys.stderr,
+    )
+    if launcher.is_file():
+        print(
+            'To fix this terminal, run: export PATH="$HOME/.local/share/agy-use/bin:$PATH"',
+            file=sys.stderr,
+        )
 
 
 def environment(target):
@@ -278,7 +297,7 @@ def main(args):
         if not ok:
             raise SystemExit(f"Selection unchanged. {message}")
         write_name(ACTIVE, target)
-        print(f"Selected profile {target} for new agy sessions.", flush=True)
+        report_selection(target)
     if rest:
         run(target, ["server", "restart"])
 

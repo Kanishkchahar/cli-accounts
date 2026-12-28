@@ -33,6 +33,16 @@ agy-use quota
 agy
 ```
 
+If `agy` still opens profile 1 after a switch, use `agy-use run` to start the selected profile directly. Terminals opened before installation may still find the vendor binary first. Open a new terminal or run the following in the current one.
+
+```sh
+export PATH="$HOME/.local/share/agy-use/bin:$PATH"
+command -v agy
+agy login --status
+```
+
+The path should end in `.local/share/agy-use/bin/agy`. A newly added profile may show a one-time theme or setup screen on its first launch.
+
 Both `agy-use list` and `agy-use quota` show the email reported by `agy login --status` for each profile. Quota output keeps the email and all usage details on one line per profile. Email addresses are read live and appear in terminal output. The helper does not cache them.
 
 Run `agy-use 1` to return to the original login. Existing sessions keep their original profile. On Linux, `agy-use login 2` opens the sign-in link through your desktop's normal `xdg-open` so you can choose a Google account already signed in to your default browser. If a browser cannot open, use `agy-use login work --no-browser`. Each extra profile has its own home directory. Tools started by that CLI may also see different Git, SSH and shell settings.

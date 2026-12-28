@@ -133,6 +133,19 @@ class SetupTest(unittest.TestCase):
         self.call("agy-use", "1")
         self.assertEqual(self.call("agy"), "1")
 
+    def test_shell_opened_before_install(self):
+        self.call("setup", "install", "agy")
+        self.call("agy-use", "login", "2")
+        stale = self.env | {"PATH": f"{self.bin}:/usr/bin:/bin"}
+        switch = subprocess.run(
+            ["agy-use", "2"], env=stale, text=True, capture_output=True, check=True
+        )
+        self.assertIn("agy-use run", switch.stderr)
+        self.assertIn("export PATH=", switch.stderr)
+        self.assertEqual(self.call("agy", **stale), "1")
+        self.assertEqual(self.call("agy-use", "run", **stale), "2")
+        self.assertEqual(self.call("agy"), "2")
+
     def test_browser_uses_desktop_home(self):
         self.call("setup", "install", "agy")
         opener = self.bin / "xdg-open"
