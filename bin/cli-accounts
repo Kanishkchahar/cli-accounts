@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""CLI Accounts · Codex and Antigravity
+
+  cli-accounts                  Display both quota reports
+  cli-accounts list             List profiles without fetching usage
+  cli-accounts doctor           Check profiles and configuration
+  cli-accounts demo             Preview the dashboard with sample data
+  cli-accounts update           Install the latest stable GitHub release
+  cli-accounts uninstall        Remove managed files and preserve logins
+  cli-accounts --version        Show the installed version
+
+Add --json for structured reports. Use codex-use or agy-use to pick an account.
+"""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from cli_accounts_core import VERSION
+from cli_accounts_display import color, limit, record, render
+
+BIN = Path(__file__).resolve().parent
+REPO = "https://github.com/Kanishkchahar/cli-accounts.git"
+
+
+def update():
+    with tempfile.TemporaryDirectory(prefix="cli-accounts-update-") as tmp:
+        refs = subprocess.check_output(
+            ["git", "ls-remote", "--tags", "--refs", REPO, "v*"], text=True
+        )
+        releases = {}
+        for line in refs.splitlines():
+            revision, ref = line.split()
+            match = re.fullmatch(r"refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)", ref)
+            if match:
+                releases[tuple(map(int, match[1].split(".")))] = (match[1], revision)
+        if not releases:
+            raise SystemExit("No stable releases found.")
+        if max(releases) <= tuple(map(int, VERSION.split("."))):
+            print(f"CLI Accounts {VERSION} is up to date.")
+            return
+        version, revision = releases[max(releases)]
+        subprocess.run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--branch",
+                "v" + version,
+                REPO,
+                tmp,
+            ],
+            check=True,
+        )
+        if (
+            subprocess.check_output(
+                ["git", "rev-parse", "refs/tags/v" + version], cwd=tmp, text=True
+            ).strip()
+            != revision
+        ):
+            raise SystemExit("Release changed during download. Try again.")
+        tools = [tool for tool in ("agy", "codex") if (BIN / (tool + "-use")).is_file()]
+        subprocess.run(
+            [
+                sys.executable,
+                "setup",
+                "install",
+                tools[0] if len(tools) == 1 else "both",
+                "--replace",
+                "--shell",
+                "none",
+            ],
+            cwd=tmp,
+            check=True,
+        )
+
+
+def demo():
+    return {
+        "codex": [
+            record(
+                "1",
+                "alex@example.org",
+                True,
+                ["work"],
+                [limit("5h", 83, 14280), limit("Weekly", 65, 363600)],
+            ),
+            record(
+                "2",
+                "mica@example.org",
+                False,
+                [],
+                [limit("5h", 34, 2760), limit("Weekly", 48, 187200)],
+            ),
+            record("3", "jo@example.org", False, [], [limit("Monthly", 12, 734400)]),
+        ],
+        "agy": [
+            record("1", "alex@example.org", False, [], [limit("Weekly", 0, 94320)]),
+            record(
+                "2", "sam@example.org", True, ["studio"], [limit("Weekly", 92, 558000)]
+            ),
+            record("3", "mica@example.org", False, [], [limit("Weekly", 47, 273600)]),
+        ],
+    }
+
+
+def fetch(tool, mode):
+    try:
+        proc = subprocess.run(
+            [BIN / (tool + "-use"), mode, "--json"],
+            text=True,
+            capture_output=True,
+            timeout=150,
+            check=False,
+        )
+        rows = json.loads(proc.stdout)
+        if not isinstance(rows, list):
+            raise TypeError
+        return rows
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return [
+            record(
+                "—", "unavailable", False, error=f"Run {tool}-use {mode} for details"
+            )
+        ]
+
+
+def dashboard(reports, mode, as_json):
+    if as_json:
+        print(json.dumps(reports, allow_nan=False))
+        return
+    interactive = sys.stdout.isatty()
+    paint = color if interactive else lambda text, _: text
+    if interactive:
+        print(
+            "\n  "
+            + paint("CLI ACCOUNTS", "title")
+            + paint(
+                "   /   "
+                + {
+                    "demo": "DEMO",
+                    "quota": "QUOTA",
+                    "doctor": "HEALTH",
+                    "list": "PROFILES",
+                }[mode],
+                "muted",
+            )
+        )
+    for tool, rows in reports.items():
+        title = {"codex": "Codex", "agy": "Antigravity"}[tool]
+        print(
+            "\n"
+            + paint("  " + title, "accent")
+            + paint(
+                f"   {len(rows)} profiles" if len(rows) != 1 else "   1 profile",
+                "muted",
+            )
+        )
+        render(rows, mode)
+    if interactive:
+        print(
+            paint(
+                "\n  ● active     bars show remaining quota     times show when limits reset\n"
+                if mode in ("demo", "quota")
+                else "\n  ● active\n",
+                "muted",
+            )
+        )
+
+
+def main(args):
+    if args in (["--help"], ["help"], ["-h"]):
+        print(__doc__)
+        return
+    if args == ["--version"]:
+        print(VERSION)
+        return
+    if args == ["update"]:
+        return update()
+    if args == ["uninstall"]:
+        subprocess.run(
+            [
+                sys.executable,
+                (
+                    BIN / "cli_accounts_setup.py"
+                    if (BIN / "cli_accounts_setup.py").is_file()
+                    else BIN.parent / "setup"
+                ),
+                "uninstall",
+            ],
+            check=True,
+        )
+        return
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    mode = args[0] if args else "quota"
+    if mode not in ("list", "quota", "demo", "doctor") or len(args) > 1:
+        raise SystemExit(__doc__)
+    tools = [name for name in ("codex", "agy") if (BIN / (name + "-use")).is_file()]
+    if mode == "demo":
+        reports = demo()
+    else:
+        if sys.stderr.isatty() and not as_json:
+            print("  Checking profiles…", file=sys.stderr, end="", flush=True)
+        with ThreadPoolExecutor(2) as pool:
+            reports = dict(zip(tools, pool.map(lambda name: fetch(name, mode), tools)))
+        if sys.stderr.isatty() and not as_json:
+            print("\r\033[2K", file=sys.stderr, end="")
+    dashboard(reports, mode, as_json)
+    return int(any(e["error"] for rows in reports.values() for e in rows))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"cli-accounts: {exc}")
+    except KeyboardInterrupt:
+        sys.exit(130)

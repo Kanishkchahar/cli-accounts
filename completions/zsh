@@ -1,0 +1,15 @@
+_cli_accounts_complete() {
+    local -a choices previous
+    if [[ $words[1] == cli-accounts ]]; then
+        choices=(list quota doctor demo update uninstall --json --help --version)
+    else
+        (( CURRENT > 2 )) && previous=("${words[2,CURRENT-1]}")
+        choices=("${(@f)$("$words[1]" completion "${previous[@]}" 2>/dev/null)}")
+    fi
+    compadd -- "${choices[@]}"
+}
+if (( ! $+functions[compdef] )); then
+    autoload -Uz compinit
+    compinit -i
+fi
+compdef _cli_accounts_complete agy-use codex-use cli-accounts

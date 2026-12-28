@@ -9,8 +9,18 @@ from unittest.mock import patch
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 with patch.object(sys, "path", [str(BIN), *sys.path]):
-    windows = runpy.run_path(str(BIN / "codex-use"))["windows"]
-    agy_usage = runpy.run_path(str(BIN / "agy-use"))["format_usage"]
+    from cli_accounts_display import plain
+
+    raw_windows = runpy.run_path(str(BIN / "codex-use"))["windows"]
+    raw_agy_usage = runpy.run_path(str(BIN / "agy-use"))["format_usage"]
+
+
+def windows(doc):
+    return [plain(item) for item in raw_windows(doc)]
+
+
+def agy_usage(doc):
+    return [plain(item) for item in raw_agy_usage(doc)]
 
 
 class QuotaWindowsTest(unittest.TestCase):

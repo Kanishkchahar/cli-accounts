@@ -1,94 +1,161 @@
+<div align="center">
+
 # CLI Accounts
 
-Set up named accounts for Codex and Antigravity CLI on Linux. Use numbers like `1` and `2` or names like `personal` and `work`. The two CLIs have independent profiles.
+**Switch Codex and Antigravity accounts. Keep your usual chat commands.**
+
+[![Tests](https://github.com/Kanishkchahar/cli-accounts/actions/workflows/tests.yml/badge.svg)](https://github.com/Kanishkchahar/cli-accounts/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/Kanishkchahar/cli-accounts?color=4c9082&label=release)](https://github.com/Kanishkchahar/cli-accounts/releases/latest)
+![Linux](https://img.shields.io/badge/Linux-Bash%20%C2%B7%20Zsh-36465b)
+![Python](https://img.shields.io/badge/Python-3.9%2B-39669b)
+
+[Install](#install) · [Switch accounts](#switch-accounts) · [Check quotas](#check-quotas) · [Manage profiles](#manage-profiles) · [Troubleshooting](#troubleshooting)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+  <img src="docs/dashboard-light.png" alt="CLI Accounts dashboard with two active profiles, color-coded remaining quota and reset countdowns for Codex and Antigravity" width="100%">
+</picture>
+
+<sub>Try <code>cli-accounts demo</code> for this preview with fictional profiles. No sign-in or network access needed.</sub>
+
+</div>
+
+## Install
+
+On Linux, install Python 3.9+, Git and the [Codex](https://github.com/openai/codex) or [Antigravity](https://antigravity.google/docs/cli/) CLI you use. The helpers use the Python standard library. Run as your normal user.
+
+```sh
+git clone --branch v1.0.0 --depth 1 https://github.com/Kanishkchahar/cli-accounts.git && ./cli-accounts/setup install
+```
+
+Open a new terminal for **Bash or Zsh completion**. Type `agy-use` or `codex-use` and press Tab to see commands and profile names.
+
+<details>
+<summary>Guided setup, single-provider installs and manual PATH configuration</summary>
+
+From inside the checkout, choose one of these.
+
+| Command | Result |
+| --- | --- |
+| `./setup` | Walk through installation and sign-ins |
+| `./setup install codex` | Install the dashboard and Codex helper |
+| `./setup install agy` | Install the dashboard and Antigravity helper |
+| `./setup install --replace` | Back up and replace existing helper scripts |
+| `./setup install --shell none` | Keep shell startup files unchanged |
+
+For manual shell setup put the launcher before the vendor executable.
+
+```sh
+export PATH="$HOME/.local/share/agy-use/bin:$HOME/.local/bin:$PATH"
+```
+
+For completion, source `~/.local/share/cli-accounts/bash` or `~/.local/share/cli-accounts/zsh` in the corresponding shell. The installer leaves the vendor executables in place.
+
+</details>
 
 ## Switch accounts
 
-Choose a profile once. The switch returns you to the terminal. Use the original CLI commands whenever you want to open or resume a chat.
+If you're already signed in to Codex, **save your current login before switching**. Antigravity automatically uses your regular login as profile `1`. Skip any profile you already have.
 
-| Action | Codex | Antigravity |
+```sh
+codex-use save 1
+codex-use login work
+agy-use login work
+```
+
+If you're signed out, start with `codex-use login 1` or `agy-use login 1`. Each login goes through its vendor. Use `agy-use login work --no-browser` for manual sign-in or `codex-use login work --device-auth` for Codex device login.
+
+| I want to… | Codex | Antigravity |
 | --- | --- | --- |
-| Select account 2 | `codex-use 2` | `agy-use 2` |
-| Open a new chat | `codex` | `agy` |
-| Choose a previous chat | `codex resume` | `agy agentview` |
+| Pick an account | `codex-use` | `agy-use` |
+| Switch directly | `codex-use work` | `agy-use work` |
+| Open a chat | `codex` | `agy` |
+| Find a previous chat | `codex resume` | `agy agentview` |
 | Continue the latest chat | `codex resume --last` | `agy --continue` |
-| List accounts | `codex-use list` | `agy-use list` |
-| Check quota | `codex-use quota` | `agy-use quota` |
-| Check account 2 only | `codex-use quota 2` | `agy-use quota 2` |
+| List profiles | `codex-use list` | `agy-use list` |
 
-Inside either CLI, type `/resume` to choose a previous chat. Each Antigravity profile has its own history. Codex profiles share local history.
+Use **↑ / ↓** or **j / k** to move, **Enter** to select, and **Esc** to cancel. Switching returns you to the prompt. Existing sessions keep running. Use `/resume` inside either CLI.
 
-## Read the quota display
+> [!NOTE]
+> Codex profiles share local conversation history. Each additional Antigravity profile has a separate home, history and settings. Select the profile where you started an Antigravity chat to find it again.
 
-Both tools show one line per profile. An asterisk marks the active profile. The email and quota columns use the same layout. For example, three accounts with different limits could look like this.
-
-```text
-* 1  sam@example.org (active)  5h left  36% (resets in 4h 3m) | Weekly left  90% (resets in 6d 23h)
-  2  lee@example.org           Weekly left   0% (resets in 3d 7h)
-  3  kai@example.org           Monthly left  75% (resets in 12d 4h)
-```
-
-The label comes from the window reported for that account. A single weekly or monthly allowance gets just one column. A reported 30-day window displays as Monthly. Other durations can appear as `3h` or `14d`. If a percentage is missing, the tool shows `?`. If no usable window is available, it shows `Quota unavailable`. The time until reset is shown separately from the full window duration.
-
-Both commands print account emails in the terminal. Redact them before sharing screenshots. Codex reads the display email from the saved login locally. Antigravity uses `agy login --status`.
-
-## Guided setup
-
-Use Python 3.9 or newer and install the vendor CLIs you want to use first. Run the following in this checkout as your normal user.
+## Check quotas
 
 ```sh
-./setup
+cli-accounts              # Both tools in one view
+cli-accounts list         # Profiles without a quota check
+codex-use quota           # Every saved Codex account
+agy-use quota work        # One Antigravity account
 ```
 
-Choose `agy`, `codex`, or `both`. The wizard installs the helpers, lists saved profiles and asks for any new names. Enter names separated by spaces. Complete each sign-in with the vendor, choosing the intended account each time. Press Enter to skip a prompt. Open a new terminal after installation.
+The dot marks the selected account. Bars show **remaining** quota. Green means above 50%, amber means 20–50%, and red means below 20%. The time next to each percentage is the countdown to reset.
 
-**Already have a login?** Antigravity profile `1` uses the original login. If you are signed out, include `1` when adding accounts. For Codex, save your current file login before switching because selecting another profile replaces the active `auth.json`. Skip saving if it is already listed as active.
+Only reported windows appear. A weekly-only profile gets one meter. A five-hour and weekly allowance gets two. A 30-day window appears as Monthly. A missing percentage displays as `?`. The tools never assume a free account has a particular allowance.
 
-## Example with five Antigravity accounts
+<details>
+<summary>Colors, narrow terminals and scripting</summary>
 
-With your original account already signed in, add four more in sequence.
+Bars shrink or disappear in narrower terminals. Redirected output uses plain text. Choose a palette with `CLI_ACCOUNTS_THEME=light` or `CLI_ACCOUNTS_THEME=dark`. Use `NO_COLOR=1` to turn off color.
 
 ```sh
-./setup install agy
-./setup add agy 2 3 4 5
+CLI_ACCOUNTS_THEME=light cli-accounts
+NO_COLOR=1 agy-use quota
+cli-accounts --json
+codex-use quota work --json
+agy-use list --json
+cli-accounts doctor --json
 ```
 
-Run `agy-use 2` to select account 2, then `agy` to start Antigravity. A new profile may show a one-time theme or setup screen.
+Each helper returns a JSON array. The combined command groups arrays by provider. Each record has a profile name, display identity, email when available, aliases, active state, limits, notes, health and error. Each limit includes a label, remaining percentage and seconds to reset. Missing numbers are `null`. Check the exit code for profile errors even when other rows succeed.
 
-Run `agy-use 1` to return to the original login. Existing sessions keep their original profile. On Linux, `agy-use login 2` opens the sign-in link through your desktop's normal `xdg-open` so you can choose a Google account already signed in to your default browser. If a browser cannot open, use `agy-use login work --no-browser`. Each extra profile has its own home directory. Tools started by that CLI may also see different Git, SSH and shell settings.
+</details>
 
-## Example with Codex
+## Manage profiles
 
-With an existing Codex file login and no profiles saved yet, run the following.
+Replace `agy-use` with `codex-use` for the same operations. Names may be numbers or short labels.
 
 ```sh
-./setup install codex
-./bin/codex-use save 1
-./setup add codex 2 3 4 5
+agy-use alias 2 work      # Add a second name for profile 2
+agy-use work              # Select profile 2
+agy-use rename work team  # Rename the alias
+agy-use remove team       # Remove only the alias
+agy-use rename 2 studio   # Rename the profile itself
 ```
 
-If you are signed out, replace the save step with `./bin/codex-use login 1`. Run `codex-use 2` to select account 2, then `codex` to start Codex.
+Before renaming or removing an Antigravity profile, close its sessions. Profile `1` is reserved for the default Antigravity login. Give it an alias instead of renaming it. To add several accounts, run `./setup add agy 2 3 4` or `./setup add codex 2 3 4` inside the checkout.
 
-## Other options
+> [!WARNING]
+> `remove` asks before changing anything. Switch away from an active profile first. Removing a Codex profile deletes its saved login file and aliases. Removing an Antigravity profile moves its private home, **including credentials and chat history**, into `~/.local/share/agy-use/removed/`. Local removal does not revoke provider access.
 
-- Use `--restart` to select the profile and restart its server without opening the interactive CLI. This can affect ongoing work and needs a compatible vendor CLI.
-- For all options, run `agy-use help` or `codex-use help`.
+## Troubleshooting
 
-## Installation and updates
+Run **`cli-accounts doctor`** for both tools, or `codex-use doctor` and `agy-use doctor` separately. Codex checks saved files, permissions and token expiry locally. It cannot verify every token or API key. Antigravity uses its native login status and checks the launcher.
 
-- `./setup install` installs both helpers without starting a login. Add `--shell none` to print the PATH change instead of editing your shell startup file. Bash and Zsh are supported.
-- `./setup add agy work personal` runs the repository helpers directly. If a login fails or you cancel, earlier successful logins stay saved. Resume with the remaining names.
-- Existing helper scripts are kept by default. To update them, run `./setup install --replace`. The installer saves copies in `~/.local/share/cli-accounts-backups/`. This flag applies to scripts only.
-- The installer copies scripts to `~/.local/bin` and puts a launcher for `agy` in `~/.local/share/agy-use/bin`. Keep the vendor executable in `~/.local/bin` or on PATH. The launcher leaves the vendor binary in place.
-- To uninstall, remove the installed helper scripts, their shared `~/.local/bin/cli_accounts_display.py` module, the `agy` launcher symlink and the PATH line marked `# cli-accounts` from your shell startup file. Restore any previous helper scripts from your backup and make them executable again. Uninstalling leaves saved profiles on disk.
+| Symptom | What to try |
+| --- | --- |
+| Antigravity opens the original account | Start a new shell. `command -v agy` should end in `.local/share/agy-use/bin/agy`. |
+| Codex loses its active marker after a refresh | Check `codex login status`. When the identity is correct, run `codex-use save work --replace` for that profile. |
+| A saved Codex login expired | Run `codex-use login work --replace`, then `codex-use work`. |
+| A server keeps an older login | Finish ongoing work first. `codex-use work --restart` or `agy-use work --restart` requests a server restart. |
+| Live checks are slow | Query one profile with `quota NAME`. The combined view waits for both vendors. |
 
-## Account data and limitations
+## Update or uninstall
 
-Keep login files out of Git. Use the normal per-user locations and sign in separately on each machine. Anyone with access to those files may be able to use your accounts.
+```sh
+cli-accounts --version
+cli-accounts update
+cli-accounts uninstall
+```
 
-- **Codex** requires file-based authentication. It saves private snapshots under `$CODEX_HOME/accounts/`, defaulting to `~/.codex/accounts/`. The active marker compares file contents. After a token refresh, verify your identity and update that snapshot with `codex-use save work --replace`. To renew an expired login, use `codex-use login work --replace`. The quota command sends the selected ChatGPT credentials to the ChatGPT usage endpoint. That endpoint and the reported time windows can change.
-- **Antigravity** profile `1` follows the vendor's default sign-in, which can be shared with other Antigravity apps. Additional profiles use file-based credentials, settings and history under `~/.local/share/agy-use/profiles/` with owner-only directory permissions. This relies on the `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` setting observed in agy 1.6.4. Verify the selected account with `agy login --status` after upgrades. The list shows selected profiles even when a login expires. `agy-use save work` creates an alias, so signing out also signs out its original profile. Quotas come from `agy usage`.
+Update fetches the highest stable `vX.Y.Z` Git tag from this GitHub repository and runs its installer. Updates back up replaced scripts under `~/.local/share/cli-accounts-backups/`. Uninstall removes unchanged managed files and shell blocks. It preserves your profiles, archives, backups and vendor CLIs.
 
-## Tests
+## Where your data lives
 
-Run `python3 -m unittest discover -s tests -v`. The tests use temporary homes and simulated vendor commands. They make no live sign-ins.
+| Provider | Storage and access |
+| --- | --- |
+| Codex | File authentication under `$CODEX_HOME` (default `~/.codex`). Saved snapshots live in `accounts/`. Switching replaces `auth.json`. Quota requests use the ChatGPT usage endpoint. |
+| Antigravity | Profile 1 follows the default vendor login. Other profiles use file credentials under `~/.local/share/agy-use/profiles/`. The launcher relies on `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` observed in agy 1.6.4. Tools started inside these profiles may see different Git, SSH or shell settings. |
+
+Keep these folders private. Terminal output and JSON contain email addresses. Use `cli-accounts demo` for screenshots. CLI Accounts is an independent project and vendor behavior may change.
+
+[Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Report a problem](https://github.com/Kanishkchahar/cli-accounts/issues)

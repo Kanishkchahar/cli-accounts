@@ -1,0 +1,15 @@
+_cli_accounts_complete() {
+    local curr="${COMP_WORDS[COMP_CWORD]}" item
+    COMPREPLY=()
+    if [[ ${COMP_WORDS[0]} == cli-accounts ]]; then
+        for item in list quota doctor demo update uninstall --json --help --version; do
+            [[ $item == "$curr"* ]] && COMPREPLY+=("$item")
+        done
+    else
+        while IFS= read -r item; do
+            [[ -n $item && $item == "$curr"* ]] && COMPREPLY+=("$item")
+        done < <("${COMP_WORDS[0]}" completion "${COMP_WORDS[@]:1:COMP_CWORD-1}" 2>/dev/null)
+    fi
+    return 0
+}
+complete -F _cli_accounts_complete codex-use agy-use cli-accounts

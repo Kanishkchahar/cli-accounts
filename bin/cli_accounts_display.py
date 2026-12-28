@@ -1,8 +1,15 @@
 """Shared table layout, quota labels and relative reset times."""
 
+import json
 import math
+import os
 import re
+import select
+import shutil
+import sys
+import termios
 import time
+import tty
 from datetime import datetime
 
 
@@ -112,17 +119,231 @@ def period(label=None, seconds=None):
 
 def limit(label, left, seconds):
     value = number(left)
+    return {
+        "label": clean(label),
+        "remaining_percent": round(max(0, min(100, value)), 4)
+        if value is not None
+        else None,
+        "reset_seconds": max(0, int(seconds)) if seconds is not None else None,
+    }
+
+
+def percent(value):
     if value is None:
-        text = f"{label} left    ?"
-    else:
-        percent = f"{max(0, min(100, value)):.0f}"
-        if 0 < value < 1:
-            percent = "<1"
-        elif 99 < value < 100:
-            percent = ">99"
-        text = f"{label} left {percent:>3}%"
+        return "?"
+    if 0 < value < 1:
+        return "<1%"
+    if 99 < value < 100:
+        return ">99%"
+    return f"{value:.0f}%"
+
+
+def plain(item):
+    if isinstance(item, str):
+        return clean(item)
+    seconds = item["reset_seconds"]
+    text = f"{item['label']} left {percent(item['remaining_percent']):>4}"
     if seconds is None:
         return text
-    if seconds <= 0:
-        return text + " (reset due)"
-    return f"{text} (resets in {duration(seconds)})"
+    return text + (
+        " (reset due)" if seconds <= 0 else f" (resets in {duration(seconds)})"
+    )
+
+
+def record(name, email, selected, aliases=(), limits=(), error=None, health=None):
+    return {
+        "name": clean(name),
+        "email": clean(email) if "@" in email else None,
+        "identity": clean(email),
+        "active": selected,
+        "aliases": sorted(aliases),
+        "limits": [v for v in limits if isinstance(v, dict)],
+        "notes": [clean(v) for v in limits if isinstance(v, str)],
+        "error": clean(error) if error else None,
+        "health": health,
+    }
+
+
+def color(text, role):
+    if "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb":
+        return text
+    theme = os.getenv("CLI_ACCOUNTS_THEME", "auto")
+    light = theme == "light" or (
+        theme == "auto" and os.getenv("COLORFGBG", "").split(";")[-1] in ("7", "15")
+    )
+    palette = {
+        "high": (22, 79),
+        "mid": (130, 221),
+        "low": (160, 210),
+        "accent": (25, 111),
+        "muted": (240, 246),
+        "title": (17, 195),
+    }
+    code = palette[role][not light]
+    return f"\033[38;5;{code}m{text}\033[0m"
+
+
+def clip(text, width):
+    if len(text) <= width:
+        return text
+    return text[: max(0, width - 1)] + "…"
+
+
+def gauge(item, bar):
+    value = item["remaining_percent"]
+    seconds = item["reset_seconds"]
+    label = item["label"]
+    reset = "" if seconds is None else "  " + duration(seconds).ljust(7)
+    role = (
+        "muted"
+        if value is None
+        else "low"
+        if value < 20
+        else "mid"
+        if value <= 50
+        else "high"
+    )
+    meter = ""
+    if bar and value is not None:
+        full = round(bar * value / 100)
+        if 0 < value < 100:
+            full = max(1, min(bar - 1, full))
+        meter = color("━" * full, role) + color("─" * (bar - full), "muted") + " "
+    return (
+        f"{label} "
+        + meter
+        + color(f"{percent(value):>4}", role)
+        + color(reset, "muted")
+    )
+
+
+def width(text):
+    return len(re.sub(r"\033\[[0-9;]*m", "", text))
+
+
+def render(entries, mode, columns=None):
+    if not entries:
+        print("No saved accounts yet.")
+        return
+    if columns is None and not sys.stdout.isatty():
+        lines = []
+        for e in entries:
+            extra = [plain(v) for v in e["limits"]] + e["notes"]
+            if e["error"] or e["health"]:
+                extra.append(e["error"] or e["health"])
+            lines.append(
+                row(e["name"], e["identity"], e["active"], extra, e["aliases"])
+            )
+        print_rows(lines)
+        return
+    columns = columns or shutil.get_terminal_size().columns
+    names = min(max(len(e["name"]) for e in entries), max(8, columns // 4))
+
+    def details(e, bar):
+        parts = [gauge(v, bar) for v in e["limits"]] + e["notes"]
+        if e["error"]:
+            parts.append(color(e["error"], "low"))
+        elif e["health"]:
+            parts.append(color(e["health"], "high" if e["health"] == "OK" else "mid"))
+        return color("  │  ", "muted").join(parts)
+
+    identities = [
+        e["identity"] + (" [" + ", ".join(e["aliases"]) + "]" if e["aliases"] else "")
+        for e in entries
+    ]
+    room = columns - names - 7
+    for bar in (10, 6, 0):
+        cells = [details(e, bar) for e in entries]
+        available = room - max(map(width, cells))
+        if available >= max(map(len, identities)):
+            break
+    emails = min(max(map(len, identities)), max(12, available))
+    for e, identity, cell in zip(entries, identities, cells):
+        label = clip(e["name"], names).ljust(names)
+        prefix = color("● " + label, "accent") if e["active"] else "  " + label
+        if width(cell) > columns - names - emails - 7 and e["limits"]:
+            short = []
+            for item in e["limits"]:
+                label = {
+                    "Weekly": "Wk",
+                    "Daily": "Day",
+                    "Monthly": "Mo",
+                    "Hourly": "Hr",
+                }.get(item["label"], item["label"])
+                short.append(
+                    gauge({**item, "label": label}, 0)
+                    .replace("  ", " ")
+                    .replace("  ", " ")
+                )
+            cell = " | ".join(short)
+        if not cell and e["active"]:
+            cell = color("active", "accent")
+        print(
+            (
+                prefix + "  " + clip(identity, emails).ljust(emails) + "   " + cell
+            ).rstrip()
+        )
+
+
+def output(entries, mode, as_json):
+    if as_json:
+        print(json.dumps(entries, allow_nan=False))
+    else:
+        render(entries, mode)
+    return int(any(e["error"] for e in entries))
+
+
+def picker(entries, tool):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise SystemExit("Run in a terminal to pick a profile, or pass its name.")
+    if not entries:
+        raise SystemExit(f"No profiles. Run {tool}-use login 1.")
+    index = next((i for i, e in enumerate(entries) if e["active"]), 0)
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        print("\033[?1049h\033[?25l", end="")
+        while True:
+            cols, lines = shutil.get_terminal_size()
+            size = max(1, lines - 5)
+            start = max(0, min(index - size // 2, len(entries) - size))
+            print(
+                "\033[H\033[2J"
+                + color(f"  {tool.upper()}    Select an account", "title")
+                + "\n"
+            )
+            for i in range(start, min(len(entries), start + size)):
+                e = entries[i]
+                label = (
+                    "› " if i == index else "  "
+                ) + f"{e['name']:<9}  {e['identity']}"
+                if e["aliases"]:
+                    label += " [" + ", ".join(e["aliases"]) + "]"
+                if e["active"]:
+                    label += "  ● active"
+                label = clip(label, max(1, cols - 2))
+                print(color(label, "accent") if i == index else label)
+            print(
+                color("\n  ↑ ↓  move    enter  select    esc  cancel", "muted"),
+                end="",
+                flush=True,
+            )
+            key = os.read(fd, 1)
+            if key == b"\x1b":
+                if not select.select([fd], [], [], 0.15)[0]:
+                    return None
+                if os.read(fd, 1) not in (b"[", b"O"):
+                    return None
+                key = os.read(fd, 1)
+            if key in (b"A", b"k"):
+                index = (index - 1) % len(entries)
+            elif key in (b"B", b"j"):
+                index = (index + 1) % len(entries)
+            elif key in (b"\r", b"\n"):
+                return entries[index]["name"]
+            elif key in (b"", b"q", b"\x04"):
+                return None
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        print("\033[?25h\033[?1049l", end="", flush=True)

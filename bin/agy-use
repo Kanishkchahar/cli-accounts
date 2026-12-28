@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Switch Antigravity CLI profiles without exporting keyring credentials.
 
+  agy-use                          Pick a profile with arrow keys
+  agy-use alias NAME LABEL          Add a shortcut
+  agy-use rename OLD NEW            Keep the login under a new name
+  agy-use remove NAME               Remove an inactive profile or alias
+  agy-use doctor                    Check access and configuration
   agy-use list                       List profiles and emails (* is active)
   agy-use login NAME [--no-browser]   Sign in without changing the active profile
   agy-use NAME                       Select for future agy sessions
@@ -12,9 +17,9 @@ Profile 1 follows the original agy sign-in. Extra profiles use private homes
 with file-based sign-in, separate settings, servers and conversation history.
 Existing sessions stay on their original profile. Use agy-use login NAME to
 sign in again after signing out. Aliases share the same sign-in and sign-out.
+Use --json with list, quota or doctor. Switching never opens agy.
 """
 
-import fcntl
 import json
 import os
 import re
@@ -26,14 +31,13 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from cli_accounts_core import RESERVED, Store, dispatch, read_name, validate, write_name
 from cli_accounts_display import (
     clean,
     limit,
     number,
-    order,
     period,
-    print_rows,
-    row,
+    record,
     seconds_until,
 )
 
@@ -41,42 +45,8 @@ DATA = Path.home() / ".local/share/agy-use"
 PROFILES = DATA / "profiles"
 ALIASES = DATA / "aliases"
 ACTIVE = DATA / "active"
-RESERVED = {"list", "ls", "login", "save", "quota", "status", "help", "run"}
-
-
-def validate(name):
-    if name in RESERVED or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", name):
-        raise SystemExit("Use a non-reserved profile name, e.g. 2 or work.")
-    return name
-
-
-def read_name(path, default=None):
-    try:
-        return validate(path.read_text().strip())
-    except FileNotFoundError:
-        return default
-
-
-def write_name(path, value):
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
-        tmp.write(value + "\n")
-    os.replace(tmp.name, path)
-
-
-def profiles():
-    names = {"1"}
-    if PROFILES.is_dir():
-        for home in PROFILES.iterdir():
-            if (home / ".signed-in").is_file():
-                names.add(validate(home.name))
-    return names
-
-
-def resolve(name):
-    target = read_name(ALIASES / validate(name), name)
-    if target != "1" and not (PROFILES / target / ".signed-in").is_file():
-        raise SystemExit(f"Unknown profile. Run: agy-use login {name}")
-    return target
+STORE = Store("agy", DATA)
+resolve = STORE.resolve
 
 
 def native():
@@ -180,6 +150,8 @@ def login(name, flags):
     if (ALIASES / name).exists():
         raise SystemExit(f"Use the original name: agy-use login {resolve(name)}")
     home = PROFILES / name
+    if home.is_symlink():
+        raise SystemExit("Refusing a symlink in the profile path.")
     if name != "1":
         home.mkdir(mode=0o700, exist_ok=True)
     ok, message = check(name, "login", "--status")
@@ -210,6 +182,10 @@ def identity(name):
     if not ok:
         if "not signed in" in status.lower() and "failed to load" not in status.lower():
             return "signed out"
+        if any(
+            word in status.lower() for word in ("expired", "invalid_grant", "revoked")
+        ):
+            return "login expired"
         return "status unavailable"
     match = re.search(
         r"\bsigned in as\s+([^\s@<>(),]+@[^\s@<>(),]+)", clean(status), re.IGNORECASE
@@ -281,53 +257,67 @@ def quota(name):
         return ["Quota unavailable"], False
 
 
-def show(names, active, usage):
-    aliases = {p.name: read_name(p) for p in ALIASES.iterdir()}
+def reports(mode, names):
+    links = STORE.links()
+    active = read_name(ACTIVE, "1")
+    try:
+        native()
+        installed = True
+    except SystemExit:
+        installed = False
 
     def report(name):
-        email = identity(name)
-        labels = sorted(k for k, v in aliases.items() if v == name)
-        limits, ok = quota(name) if usage else ([], True)
-        return row(name, email, name == active, limits, labels), ok
+        email = identity(name) if installed else "agy missing"
+        labels = sorted(k for k, v in links.items() if v == name)
+        limits = []
+        error = health = None
+        if mode == "quota" and installed:
+            limits, ok = quota(name)
+            if not ok or limits == ["Quota unavailable"]:
+                error, limits = limits[0], []
+        if not installed:
+            error = "Install agy"
+        elif mode == "doctor":
+            if email in ("signed out", "login expired"):
+                error = f"Sign in with agy-use login {name}"
+            elif email == "status unavailable":
+                error = "Check network or keyring"
+            elif name != "1" and STORE.path(name).stat().st_mode & 0o077:
+                error = "Profile directory permissions are too broad"
+            elif (
+                not shutil.which("agy")
+                or not (DATA / "bin/agy").is_file()
+                or not (DATA / "bin/agy").samefile(shutil.which("agy"))
+            ):
+                error = "Shell bypasses launcher"
+            elif active not in names:
+                error = "Missing active profile"
+            else:
+                health = "OK"
+        return record(name, email, name == active, labels, limits, error, health)
 
     with ThreadPoolExecutor(max_workers=5) as pool:
-        results = list(pool.map(report, names))
-    print_rows([entry for entry, _ in results])
-    return int(any(not ok for _, ok in results))
+        return list(pool.map(report, names))
 
 
 def main(args):
     if Path(sys.argv[0]).name == "agy":
         return run(resolve(read_name(ACTIVE, "1")), args)
-    if not args or args[0] in ("help", "--help", "-h"):
-        print(__doc__)
+    args = dispatch(STORE, args, reports, __doc__)
+    if args is None:
         return
     cmd, *rest = args
-
     original_umask = os.umask(0o077)
-    for directory in (DATA, PROFILES, ALIASES):
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if cmd in ("list", "ls", "quota", "status"):
-        active = resolve(read_name(ACTIVE, "1"))
-        names = sorted(profiles(), key=order)
-        if cmd in ("quota", "status") and len(rest) <= 1:
-            return show([resolve(rest[0])] if rest else names, active, usage=True)
-        if cmd in ("list", "ls") and not rest:
-            return show(names, active, usage=False)
-        raise SystemExit(__doc__)
-
-    with (DATA / "lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Another agy-use login or switch is running.")
+    with STORE.lock():
+        if cmd in ("alias", "rename", "remove"):
+            return STORE.edit(cmd, rest)
         if cmd == "login" and rest and rest[1:] in ([], ["--no-browser"]):
             return login(validate(rest[0]), rest[1:])
         if cmd == "save" and len(rest) == 1:
             name = validate(rest[0])
             active = resolve(read_name(ACTIVE, "1"))
             if (
-                name in profiles()
+                name in STORE.names()
                 or (ALIASES / name).exists()
                 or (PROFILES / name).exists()
             ):
@@ -357,7 +347,7 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except subprocess.CalledProcessError as exc:
         sys.exit(exc.returncode)
-    except OSError as exc:
+    except (OSError, EOFError) as exc:
         sys.exit(f"agy-use: {exc}")
     except KeyboardInterrupt:
         sys.exit(130)

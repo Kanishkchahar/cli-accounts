@@ -3,6 +3,11 @@
 
   codex-use login NAME [--replace] [--device-auth]
   codex-use save NAME [--replace]
+  codex-use                          Pick a profile with arrow keys
+  codex-use alias NAME LABEL          Add a shortcut
+  codex-use rename OLD NEW            Keep the login under a new name
+  codex-use remove NAME               Remove an inactive profile or alias
+  codex-use doctor                    Check access and configuration
   codex-use list
   codex-use NAME                Select for future Codex sessions
   codex-use NAME --restart      Select and restart the server
@@ -10,40 +15,36 @@
 
 Save the current sign-in before switching for the first time.
 --restart calls the installed Codex app-server daemon restart command.
+Use --json with list, quota or doctor. Switching never opens codex.
 """
 
 import base64
 import json
 import os
-import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from cli_accounts_core import RESERVED, Store, dispatch
 from cli_accounts_display import (
     limit,
     number,
-    order,
     period,
-    print_rows,
-    row,
+    record,
     seconds_until,
 )
 
 ROOT = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
 ACTIVE = ROOT / "auth.json"
 ACCOUNTS = ROOT / "accounts"
-RESERVED = {"list", "ls", "save", "login", "quota", "status", "help"}
-
-
-def profile(name):
-    if name in RESERVED or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
-        raise SystemExit("Invalid or reserved profile name.")
-    return ACCOUNTS / (name + ".json")
+STORE = Store("codex", ROOT)
+profile = STORE.path
 
 
 def read_auth(path):
@@ -76,6 +77,8 @@ def write_auth(dest, raw, replace):
 
 def add(command, name, flags):
     dest = profile(name)
+    if name in STORE.links():
+        raise SystemExit("Choose a profile name, not an alias.")
     replace = "--replace" in flags
     if dest.exists() and not replace:
         raise SystemExit(f"Profile {name} exists. Use --replace to update it.")
@@ -157,66 +160,96 @@ def quota(data):
         return windows(json.load(response))
 
 
-def show(usage, names):
-    files = (
-        [profile(names[0])]
-        if names
-        else sorted(ACCOUNTS.glob("*.json"), key=lambda p: order(p.stem))
-    )
-    if not files:
-        print("No saved accounts. Run codex-use save 1 or codex-use login 1.")
-        return 0
+def diagnose(path, data):
+    if not shutil.which("codex"):
+        return "Install codex"
+    if path.stat().st_mode & 0o077 or ACCOUNTS.stat().st_mode & 0o077:
+        return "Login permissions are too broad"
+    tokens = data.get("tokens") or {}
+    if not tokens and data.get("OPENAI_API_KEY"):
+        return "API key present (not verified)"
+    if not tokens.get("access_token"):
+        return "Missing access token"
+    try:
+        payload = tokens["access_token"].split(".")[1]
+        expires = number(
+            json.loads(
+                base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+            ).get("exp")
+        )
+    except (IndexError, ValueError, AttributeError, TypeError):
+        expires = None
+    if expires is not None and expires <= time.time():
+        return f"Token expired · refresh or run codex-use login {path.stem} --replace"
+    if expires is None:
+        return "Expiry unknown"
+    return "OK"
+
+
+def reports(mode, names):
+    links = STORE.links()
     active = (
         ACTIVE.read_bytes() if ACTIVE.is_file() and not ACTIVE.is_symlink() else None
     )
 
-    def report(path):
+    def report(name):
+        path = profile(name)
         email, selected = "email unavailable", False
+        aliases = [k for k, v in links.items() if v == name]
+        limits = []
+        error = health = None
         try:
             raw = read_auth(path)
             selected = raw == active
             data = json.loads(raw)
             email = account_email(data)
-            limits = quota(data) if usage else []
-            return row(path.stem, email, selected, limits), True
+            if mode == "quota":
+                limits = quota(data)
+                if limits == ["Quota unavailable"]:
+                    limits = []
+                    error = "Quota unavailable"
+            if mode == "doctor":
+                health = diagnose(path, data)
+                if health not in (
+                    "OK",
+                    "API key present (not verified)",
+                    "Expiry unknown",
+                ):
+                    error, health = health, None
         except urllib.error.HTTPError as exc:
-            error = f"HTTP {exc.code}"
+            error = (
+                f"Sign in again · HTTP {exc.code}"
+                if exc.code == 401
+                else f"HTTP {exc.code}"
+            )
         except (OSError, ValueError, AttributeError, TypeError):
-            error = "Quota unavailable" if usage else "Profile unavailable"
-        return row(path.stem, email, selected, [error]), False
+            error = "Quota unavailable" if mode == "quota" else "Profile unavailable"
+        return record(name, email, selected, aliases, limits, error, health)
 
     with ThreadPoolExecutor(max_workers=5) as pool:
-        results = list(pool.map(report, files))
-    print_rows([entry for entry, _ in results])
-    return int(any(not ok for _, ok in results))
+        return list(pool.map(report, names))
 
 
 def main(args):
-    if not args or args[0] in ("help", "-h", "--help"):
-        print(__doc__)
+    args = dispatch(STORE, args, reports, __doc__)
+    if args is None:
         return
     original_umask = os.umask(0o077)
-    command, *rest = args
-    if ACCOUNTS.is_symlink():
-        raise SystemExit("The accounts directory cannot be a symlink.")
-    if command in ("list", "ls") and not rest:
-        return show(False, [])
-    if command in ("quota", "status") and len(rest) <= 1:
-        return show(True, rest)
-    if command in ("login", "save") and rest:
-        allowed = (
-            {"--replace", "--device-auth"} if command == "login" else {"--replace"}
-        )
-        if set(rest[1:]) <= allowed:
-            return add(command, rest[0], rest[1:])
-    if command in RESERVED or rest not in (
-        [],
-        ["--restart"],
-        ["--switch-only"],
-    ):
-        raise SystemExit(__doc__)
-    raw = read_auth(profile(command))
-    write_auth(ACTIVE, raw, True)
+    with STORE.lock():
+        command, *rest = args
+        if command in ("alias", "rename", "remove"):
+            return STORE.edit(command, rest)
+        if command in ("login", "save") and rest:
+            allowed = (
+                {"--replace", "--device-auth"} if command == "login" else {"--replace"}
+            )
+            if set(rest[1:]) <= allowed:
+                return add(command, rest[0], rest[1:])
+        if command in RESERVED or rest not in ([], ["--restart"], ["--switch-only"]):
+            raise SystemExit(__doc__)
+        command = STORE.resolve(command)
+        raw = read_auth(profile(command))
+        write_auth(ACTIVE, raw, True)
     os.umask(original_umask)
     print(f"Selected profile {command} for new Codex sessions.", flush=True)
     if rest == ["--restart"]:
@@ -226,7 +259,7 @@ def main(args):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, EOFError) as exc:
         sys.exit(f"codex-use: {exc}")
     except subprocess.CalledProcessError as exc:
         sys.exit(exc.returncode)

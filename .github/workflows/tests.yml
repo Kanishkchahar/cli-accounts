@@ -1,0 +1,27 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.9', '3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Zsh for completion checks
+        run: sudo apt-get update -qq && sudo apt-get install -y zsh
+      - name: Check completion scripts
+        run: |
+          bash -n completions/bash
+          zsh -n completions/zsh
+      - name: Test in disposable profile directories
+        run: python3 -m unittest discover -s tests -v
+      - name: Validate demo JSON
+        run: ./bin/cli-accounts demo --json | python3 -m json.tool >/dev/null

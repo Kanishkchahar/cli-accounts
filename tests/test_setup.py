@@ -2,7 +2,12 @@
 
 import base64
 import json
+import os
+import pty
+import select
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -70,7 +75,7 @@ class SetupTest(unittest.TestCase):
         self.env = {
             "HOME": str(self.home),
             "SHELL": "/bin/zsh",
-            "PATH": f"{self.data}/bin:{self.bin}:/usr/bin:/bin",
+            "PATH": f"{self.data}/bin:{self.bin}:{Path(sys.executable).parent}:/usr/bin:/bin",
             "TMPDIR": tmp.name,
         }
         for name in ("codex", "agy"):
@@ -297,3 +302,188 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
         for command in ("agy-use", "codex-use"):
             for name in ("../escape", "list", "/tmp/escape"):
                 self.call(command, "login", name, fail=True)
+
+    def test_profile_edits(self):
+        self.call("setup", "install")
+        for tool in ("codex", "agy"):
+            helper = tool + "-use"
+            self.call("setup", "add", tool, "2", "3")
+            self.call(helper, "2")
+            self.call(helper, "alias", "2", "work")
+            self.call(helper, "alias", "2", "3", fail=True)
+            self.call(helper, "rename", "2", "office")
+            self.call(helper, "rename", "work", "day")
+            self.call(helper, "day")
+            rows = json.loads(self.call(helper, "list", "--json"))
+            active = next(r for r in rows if r["active"])
+            self.assertEqual((active["name"], active["aliases"]), ("office", ["day"]))
+            self.call(helper, "remove", "office", "--yes", fail=True)
+            self.call(helper, "remove", "day", "--yes")
+            self.assertIn("office", self.call(helper, "completion"))
+            self.call(helper, "3")
+            self.call(helper, "remove", "office", stdin="n\n")
+            self.assertIn("office", self.call(helper, "completion"))
+            self.call(helper, "remove", "office", stdin="y\n")
+            self.assertNotIn("office", self.call(helper, "completion"))
+            self.call(helper, "rename", "3", "../escape", fail=True)
+        self.assertTrue(list((self.data / "removed").glob("office-*/home/mock-login")))
+        self.call("agy-use", "remove", "1", "--yes", fail=True)
+
+    def test_health_and_json(self):
+        self.call("setup", "install")
+        accounts = self.codex / "accounts"
+        accounts.mkdir(mode=0o700)
+        encoded = base64.urlsafe_b64encode(b'{"exp":1}').decode()
+        path = accounts / "2.json"
+        path.write_text(
+            json.dumps({"tokens": {"access_token": f"secret.{encoded}.example"}})
+        )
+        path.chmod(0o600)
+        (self.home / "mock-login").unlink()
+        out = self.call("cli-accounts", "doctor", "--json", fail=True)
+        self.assertNotIn("secret", out)
+        info = json.loads(out)
+        self.assertIn("expired", info["codex"][0]["error"])
+        self.assertIn("login", info["agy"][0]["error"])
+        out = json.loads(self.call("cli-accounts", "demo", "--json"))
+        self.assertEqual(out["codex"][0]["limits"][0]["remaining_percent"], 83)
+        self.assertIn("reset_seconds", out["agy"][0]["limits"][0])
+
+    def test_completion_and_uninstall(self):
+        self.call("setup", "install", "--shell", "bash")
+        self.call("setup", "install", "--shell", "zsh")
+        self.call("setup", "add", "codex", "2")
+        self.call("setup", "add", "agy", "2")
+        self.call("agy-use", "alias", "2", "work")
+        self.assertIn(
+            "work",
+            self.call(
+                "bash",
+                "-c",
+                'source ~/.bashrc; COMP_WORDS=(agy-use wo); COMP_CWORD=1; _cli_accounts_complete; echo "${COMPREPLY[@]}"',
+            ),
+        )
+        if shutil.which("zsh"):
+            self.assertIn(
+                "work",
+                self.call(
+                    "zsh",
+                    "-fc",
+                    'source ~/.zshrc; words=(agy-use wo); CURRENT=2; compadd() { print -l "$@"; }; _cli_accounts_complete',
+                ),
+            )
+        self.call("cli-accounts", "uninstall")
+        for name in ("codex-use", "agy-use", "cli-accounts"):
+            self.assertFalse((self.bin / name).exists())
+        self.assertTrue((self.codex / "accounts/2.json").exists())
+        self.assertTrue((self.data / "profiles/2/mock-login").exists())
+        self.assertTrue((self.bin / "agy").exists())
+        self.assertNotIn("cli-accounts", (self.home / ".zshrc").read_text())
+        self.call("setup", "install")
+        self.assertIn("work", self.call("agy-use", "completion"))
+
+    def test_picker(self):
+        self.call("setup", "install")
+        self.call("setup", "add", "agy", "2")
+
+        def pick(keys):
+            master, slave = pty.openpty()
+            try:
+                with subprocess.Popen(
+                    ["agy-use"],
+                    stdin=slave,
+                    stdout=slave,
+                    stderr=slave,
+                    env=self.env,
+                    cwd=self.home,
+                ) as proc:
+                    try:
+                        screen = b""
+                        while b"cancel" not in screen:
+                            self.assertTrue(
+                                select.select([master], [], [], 4)[0], screen
+                            )
+                            screen += os.read(master, 4096)
+                        os.write(master, keys)
+                        self.assertEqual(proc.wait(timeout=5), 0)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+            finally:
+                os.close(master)
+                os.close(slave)
+
+        pick(b"\x1b[B\r")
+        self.assertEqual(self.call("agy"), "2")
+        pick(b"\x1b[A\x1b")
+        self.assertEqual(self.call("agy"), "2")
+
+    def test_quota_colors(self):
+        self.call("setup", "install")
+        screen = self.call(
+            "script",
+            "-qec",
+            "cli-accounts demo",
+            "/dev/null",
+            TERM="xterm",
+            COLUMNS="120",
+        )
+        for code in ("79", "221", "210"):
+            self.assertIn("[38;5;" + code + "m", screen)
+        self.assertIn("━", screen)
+        simple = self.call(
+            "script",
+            "-qec",
+            "cli-accounts demo",
+            "/dev/null",
+            NO_COLOR="1",
+            COLUMNS="120",
+        )
+        self.assertNotIn("\x1b[", simple)
+
+    def test_update_local_release(self):
+        # Redirect Git to a local disposable release. No external requests.
+        self.call("setup", "install", "codex")
+        self.call("setup", "add", "codex", "2")
+        repo = self.home / "upstream"
+        repo.mkdir()
+        for folder in ("bin", "completions"):
+            shutil.copytree(
+                ROOT / folder,
+                repo / folder,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+        shutil.copy(ROOT / "setup", repo / "setup")
+        core = repo / "bin/cli_accounts_core.py"
+        import re
+
+        core.write_text(
+            re.sub(r'VERSION = "[0-9.]+"', 'VERSION = "99.0.0"', core.read_text())
+        )
+
+        def git(*args):
+            self.call("git", "-C", str(repo), *args)
+
+        git("init", "-q")
+        git("add", ".")
+        git(
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "Test release",
+        )
+        git("tag", "v99.0.0")
+        self.call(
+            "git",
+            "config",
+            "--global",
+            "url." + repo.as_uri() + ".insteadOf",
+            "https://github.com/Kanishkchahar/cli-accounts.git",
+        )
+        self.call("cli-accounts", "update", GIT_ALLOW_PROTOCOL="file")
+        self.assertEqual(self.call("cli-accounts", "--version"), "99.0.0")
+        self.assertFalse((self.bin / "agy-use").exists())
+        self.assertTrue((self.codex / "accounts/2.json").exists())
