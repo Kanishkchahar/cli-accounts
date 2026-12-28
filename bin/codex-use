@@ -5,6 +5,7 @@
   codex-use save NAME [--replace]
   codex-use list
   codex-use NAME                Switch and open Codex
+  codex-use NAME --resume       Choose a previous chat
   codex-use NAME --switch-only  Select without launching
   codex-use NAME --restart      Select and restart the server
   codex-use quota [NAME]
@@ -155,11 +156,18 @@ def main(args):
         )
         if set(rest[1:]) <= allowed:
             return add(command, rest[0], rest[1:])
-    if command in RESERVED or rest not in ([], ["--restart"], ["--switch-only"]):
+    if command in RESERVED or rest not in (
+        [],
+        ["--resume"],
+        ["--restart"],
+        ["--switch-only"],
+    ):
         raise SystemExit(__doc__)
     raw = read_auth(profile(command))
     write_auth(ACTIVE, raw, True)
     os.umask(original_umask)
+    if rest == ["--resume"]:
+        os.execlp("codex", "codex", "resume")
     if not rest and sys.stdin.isatty() and sys.stdout.isatty():
         print(f"Opening Codex with profile {command}…", flush=True)
         os.execlp("codex", "codex")

@@ -6,12 +6,14 @@ Set up named accounts for Codex and Antigravity CLI on Linux. Use numbers like `
 
 Once your profiles are set up, run one command in your terminal. Replace `2` with the profile name or number you want.
 
-| | Open account 2 | List accounts | Check quota |
-| --- | --- | --- | --- |
-| Antigravity | `agy-use 2` | `agy-use list` | `agy-use quota` |
-| Codex | `codex-use 2` | `codex-use list` | `codex-use quota` |
+| CLI | New chat | Choose a previous chat | List accounts | Check quota |
+| --- | --- | --- | --- | --- |
+| Antigravity | `agy-use 2` | `agy-use 2 --resume` | `agy-use list` | `agy-use quota` |
+| Codex | `codex-use 2` | `codex-use 2 --resume` | `codex-use list` | `codex-use quota` |
 
-Each command in the first column switches accounts and opens the CLI in your current directory. You can use it even in a terminal opened before the Antigravity launcher was added to PATH.
+Already in the CLI? Type `/resume` to choose a previous chat.
+
+Antigravity opens Agent View for the selected profile. Each profile has its own history, so choose the one you used for that chat. Codex opens its resume picker in your current directory. Codex profiles share local history. Check the account before continuing a chat.
 
 ## Guided setup
 

@@ -4,6 +4,7 @@
   agy-use list                       List profiles and emails (* is active)
   agy-use login NAME [--no-browser]   Sign in without changing the active profile
   agy-use NAME                       Switch and open Antigravity
+  agy-use NAME --resume              Choose a previous chat in Agent View
   agy-use NAME --switch-only         Select without launching
   agy-use NAME --restart             Select and restart the profile's server
   agy-use quota [NAME]               Show email and usage for one or all profiles
@@ -292,10 +293,16 @@ def main(args):
             write_name(ALIASES / name, active)
             print(f"{name} now refers to profile {active}.")
             return
-        if cmd in RESERVED or rest not in ([], ["--restart"], ["--switch-only"]):
+        if cmd in RESERVED or rest not in (
+            [],
+            ["--resume"],
+            ["--restart"],
+            ["--switch-only"],
+        ):
             raise SystemExit(__doc__)
         target = resolve(cmd)
-        launch = not rest and sys.stdin.isatty() and sys.stdout.isatty()
+        resume = rest == ["--resume"]
+        launch = resume or (not rest and sys.stdin.isatty() and sys.stdout.isatty())
         if launch:
             print(f"Opening Antigravity with profile {target}…", flush=True)
         ok, message = check(target, "login", "--status")
@@ -304,7 +311,7 @@ def main(args):
         write_name(ACTIVE, target)
     os.umask(original_umask)
     if launch:
-        return run(target, [])
+        return run(target, ["agentview"] if resume else [])
     report_selection(target)
     if rest == ["--restart"]:
         run(target, ["server", "restart"])

@@ -11,10 +11,10 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 if Path(sys.argv[0]).name == "codex":
-    if not args:
+    if not args or args == ["resume"]:
         root = Path.home() / ".codex"
         assert (root / "auth.json").read_bytes() == (root / "accounts/2.json").read_bytes()
-        print("launched codex 2")
+        print("launched codex 2", *args)
     elif args[0] == "login":
         if "CANCEL" in os.environ:
             sys.exit(12)
@@ -154,6 +154,19 @@ class SetupTest(unittest.TestCase):
             )
             self.assertNotIn("launched", output)
             self.assertNotIn("launched", self.call(tool + "-use", "2", **env))
+
+    def test_resume_selects_profile_and_opens_picker(self):
+        self.call("setup", "install")
+        for tool, expected in (
+            ("agy", "2 agentview"),
+            ("codex", "launched codex 2 resume"),
+        ):
+            self.call("setup", "add", tool, "2")
+            output = self.call(
+                tool + "-use", "2", "--resume", PATH=f"{self.bin}:/usr/bin:/bin"
+            )
+            self.assertIn(expected, output)
+            self.assertIn("* 2", self.call(tool + "-use", "list"))
 
     def test_shell_opened_before_install(self):
         self.call("setup", "install", "agy")
