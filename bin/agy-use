@@ -158,6 +158,16 @@ def identity(name):
     return match.group(1).rstrip(".") if match else "email unavailable"
 
 
+def format_usage(message):
+    """Keep all native quota rows and diagnostics on one terminal line."""
+    rows = []
+    for line in message.splitlines():
+        fields = [" ".join(field.split()) for field in line.split("\t")]
+        if any(fields):
+            rows.append(" | ".join(filter(None, fields)))
+    return " | ".join(rows) or "usage unavailable"
+
+
 def show(names, active, usage):
     aliases = {p.name: read_name(p) for p in ALIASES.iterdir()}
     failed = False
@@ -173,10 +183,14 @@ def show(names, active, usage):
             labels = sorted(k for k, v in aliases.items() if v == name)
             if labels:
                 suffix += " [" + ", ".join(labels) + "]"
-            print(f"{marker} {name}  {email}{suffix}", flush=True)
+            print(
+                f"{marker} {name}  {email}{suffix}",
+                end=" | " if usage else "\n",
+                flush=True,
+            )
             if usage:
                 ok, message = requests[name].result()
-                print(message, flush=True)
+                print(format_usage(message), flush=True)
                 failed |= not ok
     return int(failed)
 

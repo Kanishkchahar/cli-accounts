@@ -33,7 +33,7 @@ agy-use quota
 agy
 ```
 
-Both `agy-use list` and `agy-use quota` show the email reported by `agy login --status` for each profile. Email addresses are read live and appear in terminal output. The helper does not cache them.
+Both `agy-use list` and `agy-use quota` show the email reported by `agy login --status` for each profile. Quota output keeps the email and all usage details on one line per profile. Email addresses are read live and appear in terminal output. The helper does not cache them.
 
 Run `agy-use 1` to return to the original login. Existing sessions keep their original profile. If a browser cannot open, use `agy-use login work --no-browser`. Each extra profile has its own home directory. Tools started by that CLI may also see different Git, SSH and shell settings.
 

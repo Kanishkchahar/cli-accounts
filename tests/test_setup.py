@@ -39,6 +39,8 @@ elif args[0:1] == ["login"]:
     if "CANCEL" in os.environ:
         sys.exit(12)
     session.write_text(home.name)
+elif args == ["usage"] and "QUOTA" in os.environ:
+    print(os.environ["QUOTA"])
 else:
     print(session.read_text(), *args)
 """
@@ -141,6 +143,23 @@ class SetupTest(unittest.TestCase):
         self.assertIn("email unavailable", self.call("agy-use", "ls", NO_EMAIL="1"))
         (self.home / "mock-login").unlink()
         self.assertIn("1  signed out", self.call("agy-use", "list"))
+
+    def test_one_line_per_agy_profile(self):
+        self.call("setup", "install", "agy")
+        self.call("setup", "add", "agy", "2")
+        quota = "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-31T16:49:36Z"
+        row = "Gemini Models | Weekly Limit Remaining | 0% | 2026-12-31T16:49:36Z"
+        self.assertEqual(
+            self.call("agy-use", "quota", QUOTA=quota).splitlines(),
+            [
+                f"* 1  user+1@example.org (active) | {row}",
+                f"  2  user+2@example.org | {row}",
+            ],
+        )
+        self.assertEqual(
+            self.call("agy-use", "status", "1", QUOTA=quota + "\n\nDaily\t80%"),
+            f"* 1  user+1@example.org (active) | {row} | Daily | 80%",
+        )
 
     def test_codex(self):
         self.call("setup", "install", "codex")
