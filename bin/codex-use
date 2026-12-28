@@ -9,12 +9,13 @@
   codex-use remove NAME               Remove an inactive profile or alias
   codex-use doctor                    Check access and configuration
   codex-use list
-  codex-use NAME                Select for future Codex sessions
-  codex-use NAME --restart      Select and restart the server
+  codex-use NAME                Select and restart the Codex app server
+  codex-use NAME --no-restart   Select for future sessions only
   codex-use quota [NAME]
 
 Save the current sign-in before switching for the first time.
---restart calls the installed Codex app-server daemon restart command.
+Switching restarts the daemon by default and may interrupt running work.
+The explicit --restart flag still works.
 Use --json with list, quota or doctor. Switching never opens codex.
 """
 
@@ -245,15 +246,25 @@ def main(args):
             )
             if set(rest[1:]) <= allowed:
                 return add(command, rest[0], rest[1:])
-        if command in RESERVED or rest not in ([], ["--restart"]):
+        if command in RESERVED or rest not in ([], ["--restart"], ["--no-restart"]):
             raise SystemExit(__doc__)
         command = STORE.resolve(command)
         raw = read_auth(profile(command))
         write_auth(ACTIVE, raw, True)
     os.umask(original_umask)
-    print(f"Selected profile {command} for new Codex sessions.", flush=True)
-    if rest == ["--restart"]:
+    if rest == ["--no-restart"]:
+        print(f"Selected profile {command} for new Codex sessions.")
+        return
+    print(f"Selected profile {command}. Restarting the Codex app server…", flush=True)
+    try:
         subprocess.run(["codex", "app-server", "daemon", "restart"], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        print(
+            f"Restart failed. Profile {command} is saved in auth.json, "
+            "but the server may still use the previous login.",
+            file=sys.stderr,
+        )
+        raise
 
 
 if __name__ == "__main__":

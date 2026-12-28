@@ -223,7 +223,7 @@ class Store:
                 choices if len(args) == 1 and args[0] in ("quota", "status") else []
             ) + ["--json"]
         elif args[0] in choices:
-            choices = ["--restart"]
+            choices = ["--restart"] if self.agy else ["--no-restart", "--restart"]
         elif args[0] == "login":
             choices = ["--no-browser"] if self.agy else ["--device-auth"]
         elif len(args) != 1 or args[0] not in ("alias", "remove", "rename"):

@@ -82,7 +82,9 @@ If you're signed out, start with `codex-use login 1` or `agy-use login 1`. Use `
 | Continue the latest chat | `codex resume --last` | `agy --continue` |
 | List profiles | `codex-use list` | `agy-use list` |
 
-Use **↑ / ↓** or **j / k** to move, **Enter** to select, and **Esc** to cancel. Switching returns you to the prompt. Existing sessions keep running. Use `/resume` inside either CLI.
+Use **↑ / ↓** or **j / k** to move, **Enter** to select, and **Esc** to cancel. Switching returns you to the prompt. Use `/resume` inside either CLI.
+
+**Switching Codex profiles restarts the app server** so it picks up the selected login. This also applies to the picker and may interrupt ongoing work. Use `codex-use work --no-restart` to change only the login file. Antigravity restarts its server only with `agy-use work --restart`.
 
 > [!NOTE]
 > Codex profiles share local conversation history. Each additional Antigravity profile has a separate home, history and settings. Select the profile where you started an Antigravity chat to find it again.
@@ -144,7 +146,7 @@ Run **`cli-accounts doctor`** for both tools, or `codex-use doctor` and `agy-use
 | Antigravity opens the original account | Start a new shell. `command -v agy` should end in `.local/share/agy-use/bin/agy`. |
 | Codex loses its active marker after a refresh | Check `codex login status`. When the identity is correct, run `codex-use save work --replace` for that profile. |
 | A saved Codex login expired | Run `codex-use login work --replace`, then `codex-use work`. |
-| A server keeps an older login | Finish ongoing work first. `codex-use work --restart` or `agy-use work --restart` requests a server restart. |
+| A server keeps an older login | Finish ongoing work first. Run `codex-use work` again to retry the restart, or `agy-use work --restart` for Antigravity. |
 | Live checks are slow | Query one profile with `quota NAME`. The combined view waits for both vendors. |
 
 ## Update or uninstall

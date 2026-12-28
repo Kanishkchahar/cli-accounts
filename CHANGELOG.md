@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Removed `--switch-only` from both helpers. Use `codex-use NAME` or `agy-use NAME` to switch without launching a chat. Add `--restart` to restart the server.
+- `codex-use NAME` and the Codex picker now restart the app server by default. Use `--no-restart` to skip it. Existing `--restart` commands still work.
+- Removed `--switch-only` from both helpers. Switching never launches a chat. Antigravity still requires `--restart` to restart its server.
 
 ## 1.0.0
 

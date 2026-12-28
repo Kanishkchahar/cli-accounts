@@ -30,6 +30,10 @@ if Path(sys.argv[0]).name == "codex":
             json.dumps({"OPENAI_API_KEY": "fixture-" + str(os.getpid())}))
     else:
         assert args == ["app-server", "daemon", "restart"]
+        if "FAIL_RESTART" in os.environ:
+            sys.exit(12)
+        root = Path.home() / ".codex"
+        (root / "daemon-login").write_bytes((root / "auth.json").read_bytes())
         print("restarted")
     sys.exit()
 home = Path.home()
@@ -286,6 +290,31 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
         self.assertIn(
             "user2@example.org", self.call("codex-use", "quota", "2", fail=True)
         )
+
+    def test_codex_switch_refreshes_daemon(self):
+        self.call("setup", "install", "codex")
+        self.call("setup", "add", "codex", "1", "2")
+        self.call("codex-use", "alias", "2", "work")
+        daemon = self.codex / "daemon-login"
+        active = self.codex / "auth.json"
+        self.assertFalse(daemon.exists())
+        output = self.call("codex-use", "2")
+        self.assertEqual(output.count("restarted"), 1)
+        self.assertEqual(
+            daemon.read_bytes(), (self.codex / "accounts/2.json").read_bytes()
+        )
+        self.assertIn("--no-restart", self.call("codex-use", "completion", "work"))
+        self.call("codex-use", "1", "--no-restart")
+        self.assertNotEqual(daemon.read_bytes(), active.read_bytes())
+        self.call("codex-use", "1")
+        self.assertEqual(daemon.read_bytes(), active.read_bytes())
+        self.call("codex-use", "work", FAIL_RESTART="1", fail=True)
+        self.assertEqual(
+            active.read_bytes(), (self.codex / "accounts/2.json").read_bytes()
+        )
+        self.assertNotEqual(daemon.read_bytes(), active.read_bytes())
+        self.call("codex-use", "work")
+        self.assertEqual(daemon.read_bytes(), active.read_bytes())
 
     def test_codex(self):
         self.call("setup", "install", "codex")
