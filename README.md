@@ -2,18 +2,20 @@
 
 Set up named accounts for Codex and Antigravity CLI on Linux. Use numbers like `1` and `2` or names like `personal` and `work`. The two CLIs have independent profiles.
 
-## Open an account
+## Switch accounts
 
-Once your profiles are set up, run one command in your terminal. Replace `2` with the profile name or number you want.
+Choose a profile once. The switch returns you to the terminal. Use the original CLI commands whenever you want to open or resume a chat.
 
-| CLI | New chat | Choose a previous chat | List accounts | Check quota |
-| --- | --- | --- | --- | --- |
-| Antigravity | `agy-use 2` | `agy-use 2 --resume` | `agy-use list` | `agy-use quota` |
-| Codex | `codex-use 2` | `codex-use 2 --resume` | `codex-use list` | `codex-use quota` |
+| Action | Codex | Antigravity |
+| --- | --- | --- |
+| Select account 2 | `codex-use 2` | `agy-use 2` |
+| Open a new chat | `codex` | `agy` |
+| Choose a previous chat | `codex resume` | `agy agentview` |
+| Continue the latest chat | `codex resume --last` | `agy --continue` |
+| List accounts | `codex-use list` | `agy-use list` |
+| Check quota | `codex-use quota` | `agy-use quota` |
 
-Already in the CLI? Type `/resume` to choose a previous chat.
-
-Antigravity opens Agent View for the selected profile. Each profile has its own history, so choose the one you used for that chat. Codex opens its resume picker in your current directory. Codex profiles share local history. Check the account before continuing a chat.
+Inside either CLI, type `/resume` to choose a previous chat. Each Antigravity profile has its own history. Codex profiles share local history.
 
 ## Guided setup
 
@@ -36,7 +38,7 @@ With your original account already signed in, add four more in sequence.
 ./setup add agy 2 3 4 5
 ```
 
-Run `agy-use 2` to start Antigravity with account 2. A new profile may show a one-time theme or setup screen.
+Run `agy-use 2` to select account 2, then `agy` to start Antigravity. A new profile may show a one-time theme or setup screen.
 
 Both `agy-use list` and `agy-use quota` show the email reported by `agy login --status` for each profile. Quota output keeps the email and all usage details on one line per profile. Email addresses are read live and appear in terminal output. The helper does not cache them.
 
@@ -52,11 +54,10 @@ With an existing Codex file login and no profiles saved yet, run the following.
 ./setup add codex 2 3 4 5
 ```
 
-If you are signed out, replace the save step with `./bin/codex-use login 1`. Run `codex-use 2` to start Codex with account 2.
+If you are signed out, replace the save step with `./bin/codex-use login 1`. Run `codex-use 2` to select account 2, then `codex` to start Codex.
 
 ## Other options
 
-- Use `--switch-only` to select a profile without opening the CLI. Helpers also skip launch when input or output is redirected.
 - Use `--restart` to select the profile and restart its server without opening the interactive CLI. This can affect ongoing work and needs a compatible vendor CLI.
 - For all options, run `agy-use help` or `codex-use help`.
 

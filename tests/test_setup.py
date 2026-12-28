@@ -139,34 +139,23 @@ class SetupTest(unittest.TestCase):
         self.call("agy-use", "1")
         self.assertEqual(self.call("agy"), "1")
 
-    def test_one_command_launch(self):
+    def test_switch_then_launch_with_native_commands(self):
         self.call("setup", "install")
-        # A terminal opened before installation has no agy launcher in PATH.
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "CHECK_LAUNCH": "1"}
         for tool in ("agy", "codex"):
+            helper = tool + "-use"
             self.call("setup", "add", tool, "2")
-            command = f"{tool}-use 2"
-            output = self.call("script", "-qec", command, "/dev/null", **env)
-            self.assertIn(f"launched {tool} 2", output)
-            self.assertNotIn("export PATH", output)
             output = self.call(
-                "script", "-qec", command + " --switch-only", "/dev/null", **env
+                "script", "-qec", f"{helper} 2", "/dev/null", CHECK_LAUNCH="1"
             )
+            self.assertIn("Selected profile 2", output)
             self.assertNotIn("launched", output)
-            self.assertNotIn("launched", self.call(tool + "-use", "2", **env))
-
-    def test_resume_selects_profile_and_opens_picker(self):
-        self.call("setup", "install")
-        for tool, expected in (
-            ("agy", "2 agentview"),
-            ("codex", "launched codex 2 resume"),
-        ):
-            self.call("setup", "add", tool, "2")
-            output = self.call(
-                tool + "-use", "2", "--resume", PATH=f"{self.bin}:/usr/bin:/bin"
-            )
-            self.assertIn(expected, output)
-            self.assertIn("* 2", self.call(tool + "-use", "list"))
+            self.assertIn("* 2", self.call(helper, "list"))
+            self.assertNotIn("launched", self.call(helper, "2", CHECK_LAUNCH="1"))
+            self.assertIn(f"launched {tool} 2", self.call(tool, CHECK_LAUNCH="1"))
+            self.call(helper, "2", "--resume", fail=True)
+        self.assertEqual(self.call("agy", "agentview"), "2 agentview")
+        self.assertEqual(self.call("agy", "--continue"), "2 --continue")
+        self.assertEqual(self.call("codex", "resume"), "launched codex 2 resume")
 
     def test_shell_opened_before_install(self):
         self.call("setup", "install", "agy")
@@ -175,10 +164,9 @@ class SetupTest(unittest.TestCase):
         switch = subprocess.run(
             ["agy-use", "2"], env=stale, text=True, capture_output=True, check=True
         )
-        self.assertIn("agy-use run", switch.stderr)
-        self.assertIn("export PATH=", switch.stderr)
+        self.assertIn("Open a new terminal", switch.stderr)
         self.assertEqual(self.call("agy", **stale), "1")
-        self.assertEqual(self.call("agy-use", "run", **stale), "2")
+        self.call("agy-use", "run", fail=True, **stale)
         self.assertEqual(self.call("agy"), "2")
 
     def test_browser_uses_desktop_home(self):

@@ -3,13 +3,10 @@
 
   agy-use list                       List profiles and emails (* is active)
   agy-use login NAME [--no-browser]   Sign in without changing the active profile
-  agy-use NAME                       Switch and open Antigravity
-  agy-use NAME --resume              Choose a previous chat in Agent View
-  agy-use NAME --switch-only         Select without launching
+  agy-use NAME                       Select for future agy sessions
   agy-use NAME --restart             Select and restart the profile's server
   agy-use quota [NAME]               Show email and usage for one or all profiles
   agy-use save NAME                  Name the current login (alias, not a copy)
-  agy-use run [ARGS...]              Run agy with the current selection
 
 Profile 1 follows the original agy sign-in. Extra profiles use private homes
 with file-based sign-in, separate settings, servers and conversation history.
@@ -92,15 +89,9 @@ def report_selection(target):
     if command and launcher.is_file() and launcher.samefile(command):
         return
     print(
-        "Warning: this terminal's PATH bypasses the agy-use launcher.\n"
-        "Run 'agy-use run' to start the selected profile now.",
+        "This terminal bypasses the profile launcher. Open a new terminal before running agy.",
         file=sys.stderr,
     )
-    if launcher.is_file():
-        print(
-            'To fix this terminal, run: export PATH="$HOME/.local/share/agy-use/bin:$PATH"',
-            file=sys.stderr,
-        )
 
 
 def environment(target):
@@ -254,13 +245,11 @@ def show(names, active, usage):
 
 def main(args):
     if Path(sys.argv[0]).name == "agy":
-        args = ["run", *args]
+        return run(resolve(read_name(ACTIVE, "1")), args)
     if not args or args[0] in ("help", "--help", "-h"):
         print(__doc__)
         return
     cmd, *rest = args
-    if cmd == "run":
-        return run(resolve(read_name(ACTIVE, "1")), rest)
 
     original_umask = os.umask(0o077)
     for directory in (DATA, PROFILES, ALIASES):
@@ -295,23 +284,16 @@ def main(args):
             return
         if cmd in RESERVED or rest not in (
             [],
-            ["--resume"],
             ["--restart"],
             ["--switch-only"],
         ):
             raise SystemExit(__doc__)
         target = resolve(cmd)
-        resume = rest == ["--resume"]
-        launch = resume or (not rest and sys.stdin.isatty() and sys.stdout.isatty())
-        if launch:
-            print(f"Opening Antigravity with profile {target}…", flush=True)
         ok, message = check(target, "login", "--status")
         if not ok:
             raise SystemExit(f"Selection unchanged. {message}")
         write_name(ACTIVE, target)
     os.umask(original_umask)
-    if launch:
-        return run(target, ["agentview"] if resume else [])
     report_selection(target)
     if rest == ["--restart"]:
         run(target, ["server", "restart"])
