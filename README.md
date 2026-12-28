@@ -2,6 +2,17 @@
 
 Set up named accounts for Codex and Antigravity CLI on Linux. Use numbers like `1` and `2` or names like `personal` and `work`. The two CLIs have independent profiles.
 
+## Open an account
+
+Once your profiles are set up, run one command in your terminal. Replace `2` with the profile name or number you want.
+
+| | Open account 2 | List accounts | Check quota |
+| --- | --- | --- | --- |
+| Antigravity | `agy-use 2` | `agy-use list` | `agy-use quota` |
+| Codex | `codex-use 2` | `codex-use list` | `codex-use quota` |
+
+Each command in the first column switches accounts and opens the CLI in your current directory. You can use it even in a terminal opened before the Antigravity launcher was added to PATH.
+
 ## Guided setup
 
 Use Python 3.9 or newer and install the vendor CLIs you want to use first. Run the following in this checkout as your normal user.
@@ -23,25 +34,7 @@ With your original account already signed in, add four more in sequence.
 ./setup add agy 2 3 4 5
 ```
 
-In a new terminal, try the following.
-
-```sh
-agy-use list
-agy-use 2
-agy login --status
-agy-use quota
-agy
-```
-
-If `agy` still opens profile 1 after a switch, use `agy-use run` to start the selected profile directly. Terminals opened before installation may still find the vendor binary first. Open a new terminal or run the following in the current one.
-
-```sh
-export PATH="$HOME/.local/share/agy-use/bin:$PATH"
-command -v agy
-agy login --status
-```
-
-The path should end in `.local/share/agy-use/bin/agy`. A newly added profile may show a one-time theme or setup screen on its first launch.
+Run `agy-use 2` to start Antigravity with account 2. A new profile may show a one-time theme or setup screen.
 
 Both `agy-use list` and `agy-use quota` show the email reported by `agy login --status` for each profile. Quota output keeps the email and all usage details on one line per profile. Email addresses are read live and appear in terminal output. The helper does not cache them.
 
@@ -57,18 +50,13 @@ With an existing Codex file login and no profiles saved yet, run the following.
 ./setup add codex 2 3 4 5
 ```
 
-If you are signed out, replace the save step with `./bin/codex-use login 1`. In a new terminal, run `codex-use 2`, then `codex login status`. Open a new Codex session after switching.
+If you are signed out, replace the save step with `./bin/codex-use login 1`. Run `codex-use 2` to start Codex with account 2.
 
-| Action | Codex | Antigravity |
-| --- | --- | --- |
-| Show profiles | `codex-use list` | `agy-use list` |
-| Add a login | `codex-use login work` | `agy-use login work` |
-| Select a profile | `codex-use work` | `agy-use work` |
-| Show all quotas | `codex-use quota` | `agy-use quota` |
-| Show one quota | `codex-use quota work` | `agy-use quota work` |
-| Select and restart the CLI server | `codex-use work --restart` | `agy-use work --restart` |
+## Other options
 
-`--restart` calls the vendor's server command and can affect ongoing work. Older CLI versions may lack that command. Selection happens before the restart.
+- Use `--switch-only` to select a profile without opening the CLI. Helpers also skip launch when input or output is redirected.
+- Use `--restart` to select the profile and restart its server without opening the interactive CLI. This can affect ongoing work and needs a compatible vendor CLI.
+- For all options, run `agy-use help` or `codex-use help`.
 
 ## Installation and updates
 

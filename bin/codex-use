@@ -4,7 +4,9 @@
   codex-use login NAME [--replace] [--device-auth]
   codex-use save NAME [--replace]
   codex-use list
-  codex-use NAME [--restart]
+  codex-use NAME                Switch and open Codex
+  codex-use NAME --switch-only  Select without launching
+  codex-use NAME --restart      Select and restart the server
   codex-use quota [NAME]
 
 Save the current sign-in before switching for the first time.
@@ -139,7 +141,7 @@ def main(args):
     if not args or args[0] in ("help", "-h", "--help"):
         print(__doc__)
         return
-    os.umask(0o077)
+    original_umask = os.umask(0o077)
     command, *rest = args
     if ACCOUNTS.is_symlink():
         raise SystemExit("The accounts directory cannot be a symlink.")
@@ -153,12 +155,16 @@ def main(args):
         )
         if set(rest[1:]) <= allowed:
             return add(command, rest[0], rest[1:])
-    if command in RESERVED or rest not in ([], ["--restart"]):
+    if command in RESERVED or rest not in ([], ["--restart"], ["--switch-only"]):
         raise SystemExit(__doc__)
     raw = read_auth(profile(command))
     write_auth(ACTIVE, raw, True)
+    os.umask(original_umask)
+    if not rest and sys.stdin.isatty() and sys.stdout.isatty():
+        print(f"Opening Codex with profile {command}…", flush=True)
+        os.execlp("codex", "codex")
     print(f"Selected profile {command} for new Codex sessions.", flush=True)
-    if rest:
+    if rest == ["--restart"]:
         subprocess.run(["codex", "app-server", "daemon", "restart"], check=True)
 
 

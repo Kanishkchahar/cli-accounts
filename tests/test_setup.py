@@ -11,7 +11,11 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 if Path(sys.argv[0]).name == "codex":
-    if args[0] == "login":
+    if not args:
+        root = Path.home() / ".codex"
+        assert (root / "auth.json").read_bytes() == (root / "accounts/2.json").read_bytes()
+        print("launched codex 2")
+    elif args[0] == "login":
         if "CANCEL" in os.environ:
             sys.exit(12)
         assert 'cli_auth_credentials_store="file"' in args
@@ -44,6 +48,8 @@ elif args[0:1] == ["login"]:
     session.write_text(home.name)
 elif args == ["usage"] and "QUOTA" in os.environ:
     print(os.environ["QUOTA"])
+elif not args and "CHECK_LAUNCH" in os.environ:
+    print("launched agy", session.read_text())
 else:
     print(session.read_text(), *args)
 """
@@ -132,6 +138,22 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.call("agy"), "4")
         self.call("agy-use", "1")
         self.assertEqual(self.call("agy"), "1")
+
+    def test_one_command_launch(self):
+        self.call("setup", "install")
+        # A terminal opened before installation has no agy launcher in PATH.
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "CHECK_LAUNCH": "1"}
+        for tool in ("agy", "codex"):
+            self.call("setup", "add", tool, "2")
+            command = f"{tool}-use 2"
+            output = self.call("script", "-qec", command, "/dev/null", **env)
+            self.assertIn(f"launched {tool} 2", output)
+            self.assertNotIn("export PATH", output)
+            output = self.call(
+                "script", "-qec", command + " --switch-only", "/dev/null", **env
+            )
+            self.assertNotIn("launched", output)
+            self.assertNotIn("launched", self.call(tool + "-use", "2", **env))
 
     def test_shell_opened_before_install(self):
         self.call("setup", "install", "agy")

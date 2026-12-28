@@ -3,7 +3,9 @@
 
   agy-use list                       List profiles and emails (* is active)
   agy-use login NAME [--no-browser]   Sign in without changing the active profile
-  agy-use NAME [--restart]           Select a profile for new agy processes
+  agy-use NAME                       Switch and open Antigravity
+  agy-use NAME --switch-only         Select without launching
+  agy-use NAME --restart             Select and restart the profile's server
   agy-use quota [NAME]               Show email and usage for one or all profiles
   agy-use save NAME                  Name the current login (alias, not a copy)
   agy-use run [ARGS...]              Run agy with the current selection
@@ -259,7 +261,7 @@ def main(args):
     if cmd == "run":
         return run(resolve(read_name(ACTIVE, "1")), rest)
 
-    os.umask(0o077)
+    original_umask = os.umask(0o077)
     for directory in (DATA, PROFILES, ALIASES):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if cmd in ("list", "ls", "quota", "status"):
@@ -290,15 +292,21 @@ def main(args):
             write_name(ALIASES / name, active)
             print(f"{name} now refers to profile {active}.")
             return
-        if cmd in RESERVED or rest not in ([], ["--restart"]):
+        if cmd in RESERVED or rest not in ([], ["--restart"], ["--switch-only"]):
             raise SystemExit(__doc__)
         target = resolve(cmd)
+        launch = not rest and sys.stdin.isatty() and sys.stdout.isatty()
+        if launch:
+            print(f"Opening Antigravity with profile {target}…", flush=True)
         ok, message = check(target, "login", "--status")
         if not ok:
             raise SystemExit(f"Selection unchanged. {message}")
         write_name(ACTIVE, target)
-        report_selection(target)
-    if rest:
+    os.umask(original_umask)
+    if launch:
+        return run(target, [])
+    report_selection(target)
+    if rest == ["--restart"]:
         run(target, ["server", "restart"])
 
 
