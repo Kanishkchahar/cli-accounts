@@ -17,6 +17,7 @@ sign in again after signing out. Aliases share the same sign-in and sign-out.
 import fcntl
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -96,7 +97,38 @@ def environment(target):
     return env
 
 
+def browser_login(target):
+    """Keep agy isolated, but let its browser opener use the caller's desktop."""
+    env = environment(target)
+    with tempfile.TemporaryDirectory(prefix="agy-browser-", dir=DATA) as directory:
+        opener = Path(directory) / "xdg-open"
+        # Restore the original PATH before looking up the real xdg-open.
+        # The browser receives its URL as an argument, never as shell code.
+        script = ["#!/bin/sh"]
+        for key in (
+            "PATH",
+            "BROWSER",
+            "HOME",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+        ):
+            if key in os.environ:
+                script.append(f"export {key}={shlex.quote(os.environ[key])}")
+            else:
+                script.append(f"unset {key}")
+        script.append('exec xdg-open "$@"')
+        opener.write_text("\n".join(script) + "\n")
+        opener.chmod(0o700)
+        env.update(PATH=directory + os.pathsep + os.environ["PATH"], BROWSER="xdg-open")
+        subprocess.run([native(), "login"], env=env, check=True)
+
+
 def run(target, args):
+    if target != "1" and args == ["login"]:
+        return browser_login(target)
     binary = native()
     os.execve(binary, [str(binary), *args], environment(target))
 
@@ -136,7 +168,10 @@ def login(name, flags):
         )
     if "not signed in" not in message.lower() or "failed to load" in message.lower():
         raise SystemExit(message)
-    subprocess.run([native(), "login", *flags], env=environment(name), check=True)
+    if name != "1" and not flags:
+        browser_login(name)
+    else:
+        subprocess.run([native(), "login", *flags], env=environment(name), check=True)
     ok, message = check(name, "login", "--status")
     if not ok:
         raise SystemExit(message)
@@ -203,7 +238,7 @@ def main(args):
         return
     cmd, *rest = args
     if cmd == "run":
-        run(resolve(read_name(ACTIVE, "1")), rest)
+        return run(resolve(read_name(ACTIVE, "1")), rest)
 
     os.umask(0o077)
     for directory in (DATA, PROFILES, ALIASES):

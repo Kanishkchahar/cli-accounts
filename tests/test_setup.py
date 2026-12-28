@@ -38,6 +38,9 @@ if args == ["login", "--status"]:
 elif args[0:1] == ["login"]:
     if "CANCEL" in os.environ:
         sys.exit(12)
+    if "TEST_BROWSER" in os.environ and args == ["login"]:
+        import subprocess
+        subprocess.run(["xdg-open", "https://example.org/?a=1&b=2"], check=True)
     session.write_text(home.name)
 elif args == ["usage"] and "QUOTA" in os.environ:
     print(os.environ["QUOTA"])
@@ -129,6 +132,39 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.call("agy"), "4")
         self.call("agy-use", "1")
         self.assertEqual(self.call("agy"), "1")
+
+    def test_browser_uses_desktop_home(self):
+        self.call("setup", "install", "agy")
+        opener = self.bin / "xdg-open"
+        opener.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import os, sys
+assert Path.home().name == "host"
+assert os.environ["XDG_CONFIG_HOME"] == str(Path.home() / "desktop's settings")
+assert os.environ["BROWSER"] == "original-browser"
+assert not any(key in os.environ for key in
+               ["XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"])
+assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
+(Path.home() / "opened").touch()
+""")
+        opener.chmod(0o755)
+        desktop = {
+            "TEST_BROWSER": "1",
+            "BROWSER": "original-browser",
+            "XDG_CONFIG_HOME": str(self.home / "desktop's settings"),
+        }
+        self.call("agy-use", "login", "2", **desktop)
+        opened = self.home / "opened"
+        self.assertTrue(opened.exists())
+        self.assertEqual((self.home / "mock-login").read_text(), "1")
+        self.assertEqual((self.data / "profiles/2/mock-login").read_text(), "2")
+        self.assertFalse(list(self.data.glob("agy-browser-*")))
+        opened.unlink()
+        self.call("agy-use", "login", "3", "--no-browser", **desktop)
+        self.assertFalse(opened.exists())
+        self.call("agy-use", "2")
+        self.call("agy", "login", **desktop)
+        self.assertTrue(opened.exists())
 
     def test_agy_email(self):
         self.call("setup", "install", "agy")
