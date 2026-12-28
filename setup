@@ -16,13 +16,15 @@ BACKUPS = HOME / ".local/share/cli-accounts-backups"
 TOOLS = ("agy", "codex")
 
 
-def install_file(name, replace):
+def install_file(name, replace, mode=0o755):
     source = SOURCE / name
     dest = BIN / name
     if dest.is_symlink():
         raise SystemExit(f"Existing symlink at {dest}. Leaving it untouched.")
     if dest.exists():
-        if dest.read_bytes() == source.read_bytes() and os.access(dest, os.X_OK):
+        if dest.read_bytes() == source.read_bytes() and (
+            mode == 0o644 or os.access(dest, os.X_OK)
+        ):
             print(f"{name} is up to date.")
             return
         if not replace:
@@ -35,7 +37,7 @@ def install_file(name, replace):
             print(f"Backed up {name} to {backup.name}")
     with tempfile.NamedTemporaryFile(dir=BIN, delete=False) as temp:
         temp.write(source.read_bytes())
-    os.chmod(temp.name, 0o755)
+    os.chmod(temp.name, mode)
     os.replace(temp.name, dest)
     print(f"Installed {dest}")
 
@@ -75,6 +77,7 @@ def install(tools, shell, replace):
         and SHIM.resolve() != (BIN / "agy-use").resolve()
     ):
         raise SystemExit(f"Launcher path occupied: {SHIM}")
+    install_file("cli_accounts_display.py", replace, mode=0o644)
     for tool in tools:
         install_file(tool + "-use", replace)
     if "agy" in tools:

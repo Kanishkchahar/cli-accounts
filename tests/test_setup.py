@@ -1,5 +1,7 @@
 """End-to-end checks using disposable homes and fake vendor CLIs."""
 
+import base64
+import json
 import subprocess
 import tempfile
 import unittest
@@ -46,7 +48,7 @@ elif args[0:1] == ["login"]:
         import subprocess
         subprocess.run(["xdg-open", "https://example.org/?a=1&b=2"], check=True)
     session.write_text(home.name)
-elif args == ["usage"] and "QUOTA" in os.environ:
+elif args[:1] == ["usage"] and "QUOTA" in os.environ:
     print(os.environ["QUOTA"])
 elif not args and "CHECK_LAUNCH" in os.environ:
     print("launched agy", session.read_text())
@@ -118,7 +120,7 @@ class SetupTest(unittest.TestCase):
         (self.codex / "auth.json").write_text('{"OPENAI_API_KEY":"fixture"}')
         self.call("setup", stdin="both\n2 3\n1\n2\n")
         self.assertIn("3", self.call("agy-use", "list"))
-        self.assertIn("* 1 (active)", self.call("codex-use", "list"))
+        self.assertIn("* 1  API key (active)", self.call("codex-use", "list"))
         self.assertIn("2", self.call("codex-use", "list"))
 
     def test_agy(self):
@@ -219,18 +221,55 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
     def test_one_line_per_agy_profile(self):
         self.call("setup", "install", "agy")
         self.call("setup", "add", "agy", "2")
-        quota = "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-31T16:49:36Z"
-        row = "Gemini Models | Weekly Limit Remaining | 0% | 2026-12-31T16:49:36Z"
-        self.assertEqual(
-            self.call("agy-use", "quota", QUOTA=quota).splitlines(),
-            [
-                f"* 1  user+1@example.org (active) | {row}",
-                f"  2  user+2@example.org | {row}",
-            ],
+        quota = "Gemini Models\tWeekly Limit Remaining\t0%\t2000-01-01T00:00:00Z"
+        rows = self.call("agy-use", "quota", QUOTA=quota).splitlines()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0].index("Weekly"), rows[1].index("Weekly"))
+        self.assertIn("Weekly left   0% (reset due)", rows[0])
+        self.assertNotIn("Gemini Models", rows[0])
+        output = self.call(
+            "agy-use",
+            "status",
+            "1",
+            QUOTA=quota + "\nGemini Models\tDaily Limit Remaining\t80%",
         )
+        self.assertEqual(len(output.splitlines()), 1)
+        self.assertIn(" | Daily left  80%", output)
+
+    def test_agy_structured_monthly_and_multiple_groups(self):
+        self.call("setup", "install", "agy")
+        groups = [
+            {
+                "name": "Gemini Models",
+                "buckets": [{"window": "monthly", "remaining_fraction": 0.9886}],
+            },
+            {
+                "name": "Other",
+                "buckets": [{"window": "five_hour", "remaining_fraction": 0.005}],
+            },
+        ]
+        message = json.dumps({"command": {"data": {"groups": groups}}})
+        out = self.call("agy-use", "quota", QUOTA=message)
+        self.assertIn("Monthly left  99% | Other 5h left  <1%", out)
+        self.assertNotIn("Weekly", out)
+
+    def test_codex_email_and_sort(self):
+        self.call("setup", "install", "codex")
+        accounts = self.codex / "accounts"
+        accounts.mkdir()
+        for name in ("10", "2"):
+            raw = json.dumps({"email": f"user{name}@example.org"}).encode()
+            payload = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+            (accounts / f"{name}.json").write_text(
+                json.dumps({"tokens": {"id_token": f"x.{payload}.y"}})
+            )
+        self.call("codex-use", "2")
+        rows = self.call("codex-use", "list").splitlines()
         self.assertEqual(
-            self.call("agy-use", "status", "1", QUOTA=quota + "\n\nDaily\t80%"),
-            f"* 1  user+1@example.org (active) | {row} | Daily | 80%",
+            rows, ["* 2   user2@example.org (active)", "  10  user10@example.org"]
+        )
+        self.assertIn(
+            "user2@example.org", self.call("codex-use", "quota", "2", fail=True)
         )
 
     def test_codex(self):
@@ -241,7 +280,7 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
         self.call("codex-use", "2")
         self.assertEqual(active.stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.codex / "accounts").stat().st_mode & 0o777, 0o700)
-        self.assertIn("* 2 (active)", self.call("codex-use", "list"))
+        self.assertIn("* 2  API key (active)", self.call("codex-use", "list"))
         saved = active.read_bytes()
         self.call("codex-use", "login", "2", fail=True)
         self.call("codex-use", "login", "2", "--replace", CANCEL="1", fail=True)

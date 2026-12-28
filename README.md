@@ -14,8 +14,23 @@ Choose a profile once. The switch returns you to the terminal. Use the original 
 | Continue the latest chat | `codex resume --last` | `agy --continue` |
 | List accounts | `codex-use list` | `agy-use list` |
 | Check quota | `codex-use quota` | `agy-use quota` |
+| Check account 2 only | `codex-use quota 2` | `agy-use quota 2` |
 
 Inside either CLI, type `/resume` to choose a previous chat. Each Antigravity profile has its own history. Codex profiles share local history.
+
+## Read the quota display
+
+Both tools show one line per profile. An asterisk marks the active profile. The email and quota columns use the same layout. For example, three accounts with different limits could look like this.
+
+```text
+* 1  sam@example.org (active)  5h left  36% (resets in 4h 3m) | Weekly left  90% (resets in 6d 23h)
+  2  lee@example.org           Weekly left   0% (resets in 3d 7h)
+  3  kai@example.org           Monthly left  75% (resets in 12d 4h)
+```
+
+The label comes from the window reported for that account. A single weekly or monthly allowance gets just one column. A reported 30-day window displays as Monthly. Other durations can appear as `3h` or `14d`. If a percentage is missing, the tool shows `?`. If no usable window is available, it shows `Quota unavailable`. The time until reset is shown separately from the full window duration.
+
+Both commands print account emails in the terminal. Redact them before sharing screenshots. Codex reads the display email from the saved login locally. Antigravity uses `agy login --status`.
 
 ## Guided setup
 
@@ -39,8 +54,6 @@ With your original account already signed in, add four more in sequence.
 ```
 
 Run `agy-use 2` to select account 2, then `agy` to start Antigravity. A new profile may show a one-time theme or setup screen.
-
-Both `agy-use list` and `agy-use quota` show the email reported by `agy login --status` for each profile. Quota output keeps the email and all usage details on one line per profile. Email addresses are read live and appear in terminal output. The helper does not cache them.
 
 Run `agy-use 1` to return to the original login. Existing sessions keep their original profile. On Linux, `agy-use login 2` opens the sign-in link through your desktop's normal `xdg-open` so you can choose a Google account already signed in to your default browser. If a browser cannot open, use `agy-use login work --no-browser`. Each extra profile has its own home directory. Tools started by that CLI may also see different Git, SSH and shell settings.
 
@@ -67,7 +80,7 @@ If you are signed out, replace the save step with `./bin/codex-use login 1`. Run
 - `./setup add agy work personal` runs the repository helpers directly. If a login fails or you cancel, earlier successful logins stay saved. Resume with the remaining names.
 - Existing helper scripts are kept by default. To update them, run `./setup install --replace`. The installer saves copies in `~/.local/share/cli-accounts-backups/`. This flag applies to scripts only.
 - The installer copies scripts to `~/.local/bin` and puts a launcher for `agy` in `~/.local/share/agy-use/bin`. Keep the vendor executable in `~/.local/bin` or on PATH. The launcher leaves the vendor binary in place.
-- To uninstall, remove the installed helper scripts, the `agy` launcher symlink and the PATH line marked `# cli-accounts` from your shell startup file. Restore any previous helper scripts from your backup and make them executable again. Uninstalling leaves saved profiles on disk.
+- To uninstall, remove the installed helper scripts, their shared `~/.local/bin/cli_accounts_display.py` module, the `agy` launcher symlink and the PATH line marked `# cli-accounts` from your shell startup file. Restore any previous helper scripts from your backup and make them executable again. Uninstalling leaves saved profiles on disk.
 
 ## Account data and limitations
 

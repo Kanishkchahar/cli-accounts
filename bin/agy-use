@@ -15,6 +15,7 @@ sign in again after signing out. Aliases share the same sign-in and sign-out.
 """
 
 import fcntl
+import json
 import os
 import re
 import shlex
@@ -24,6 +25,17 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from cli_accounts_display import (
+    clean,
+    limit,
+    number,
+    order,
+    period,
+    print_rows,
+    row,
+    seconds_until,
+)
 
 DATA = Path.home() / ".local/share/agy-use"
 PROFILES = DATA / "profiles"
@@ -199,48 +211,89 @@ def identity(name):
         if "not signed in" in status.lower() and "failed to load" not in status.lower():
             return "signed out"
         return "status unavailable"
-    clean = re.sub(r"\x1b\[[0-9;]*m", "", status)
     match = re.search(
-        r"\bsigned in as\s+([^\s@<>(),]+@[^\s@<>(),]+)", clean, re.IGNORECASE
+        r"\bsigned in as\s+([^\s@<>(),]+@[^\s@<>(),]+)", clean(status), re.IGNORECASE
     )
     return match.group(1).rstrip(".") if match else "email unavailable"
 
 
-def format_usage(message):
-    """Keep all native quota rows and diagnostics on one terminal line."""
-    rows = []
+def text_limits(message):
+    """Older CLIs provide tab-separated rows instead of structured buckets."""
+    limits = []
     for line in message.splitlines():
-        fields = [" ".join(field.split()) for field in line.split("\t")]
-        if any(fields):
-            rows.append(" | ".join(filter(None, fields)))
-    return " | ".join(rows) or "usage unavailable"
+        fields = [clean(field) for field in line.split("\t")]
+        if not any(fields):
+            continue
+        if len(fields) in (3, 4) and fields[2].endswith("%"):
+            group, label, left = fields[:3]
+            label = period(label)
+            if group and group.lower() != "gemini models":
+                label = f"{group} {label}"
+            reset = seconds_until(fields[3]) if len(fields) == 4 else None
+            limits.append(limit(label, left[:-1], reset))
+        else:
+            limits.append(" ".join(filter(None, fields)))
+    return limits or ["Quota unavailable"]
+
+
+def format_usage(message):
+    try:
+        payload = json.loads(message)
+    except ValueError:
+        return text_limits(message)
+    if not isinstance(payload, dict) or payload.get("status") in ("ERROR", "FAILED"):
+        return ["Quota unavailable"]
+    data = (payload.get("command") or {}).get("data") or payload
+    limits = []
+    for group in data.get("groups") or []:
+        name = clean(group.get("name") or "")
+        for bucket in group.get("buckets") or []:
+            window = bucket.get("window")
+            if not window or window in ("unknown", "rolling", "unspecified"):
+                window = bucket.get("name") or window
+            label = period(window, bucket.get("limit_window_seconds"))
+            if name and name.lower() != "gemini models":
+                label = f"{name} {label}"
+            fraction = number(bucket.get("remaining_fraction"))
+            left = (
+                fraction * 100
+                if fraction is not None
+                else number(bucket.get("remaining_percent"))
+            )
+            limits.append(limit(label, left, seconds_until(bucket.get("reset_time"))))
+    if not limits and isinstance(payload.get("response"), str):
+        return text_limits(payload["response"])
+    return limits or ["Quota unavailable"]
+
+
+def quota(name):
+    ok, message = check(name, "usage", "--json")
+    if not ok and any(
+        word in message.lower()
+        for word in ("unknown flag", "not defined", "unrecognized option")
+    ):
+        ok, message = check(name, "usage")
+    if not ok:
+        return ["Quota unavailable" if message != "agy timed out" else message], False
+    try:
+        return format_usage(message), True
+    except (AttributeError, TypeError, ValueError):
+        return ["Quota unavailable"], False
 
 
 def show(names, active, usage):
     aliases = {p.name: read_name(p) for p in ALIASES.iterdir()}
-    failed = False
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        identities = pool.map(identity, names)
-        # Start slow usage calls in parallel, then print each identity before waiting.
-        requests = (
-            {name: pool.submit(check, name, "usage") for name in names} if usage else {}
-        )
-        for name, email in zip(names, identities):
-            marker = "*" if name == active else " "
-            suffix = " (active)" if name == active else ""
-            labels = sorted(k for k, v in aliases.items() if v == name)
-            if labels:
-                suffix += " [" + ", ".join(labels) + "]"
-            print(
-                f"{marker} {name}  {email}{suffix}",
-                end=" | " if usage else "\n",
-                flush=True,
-            )
-            if usage:
-                ok, message = requests[name].result()
-                print(format_usage(message), flush=True)
-                failed |= not ok
-    return int(failed)
+
+    def report(name):
+        email = identity(name)
+        labels = sorted(k for k, v in aliases.items() if v == name)
+        limits, ok = quota(name) if usage else ([], True)
+        return row(name, email, name == active, limits, labels), ok
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(report, names))
+    print_rows([entry for entry, _ in results])
+    return int(any(not ok for _, ok in results))
 
 
 def main(args):
@@ -256,7 +309,7 @@ def main(args):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if cmd in ("list", "ls", "quota", "status"):
         active = resolve(read_name(ACTIVE, "1"))
-        names = sorted(profiles(), key=lambda s: (0, int(s)) if s.isdigit() else (1, s))
+        names = sorted(profiles(), key=order)
         if cmd in ("quota", "status") and len(rest) <= 1:
             return show([resolve(rest[0])] if rest else names, active, usage=True)
         if cmd in ("list", "ls") and not rest:

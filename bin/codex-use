@@ -12,6 +12,7 @@ Save the current sign-in before switching for the first time.
 --restart calls the installed Codex app-server daemon restart command.
 """
 
+import base64
 import json
 import os
 import re
@@ -20,7 +21,18 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from cli_accounts_display import (
+    limit,
+    number,
+    order,
+    period,
+    print_rows,
+    row,
+    seconds_until,
+)
 
 ROOT = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
 ACTIVE = ROOT / "auth.json"
@@ -85,19 +97,52 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def window(value):
-    if not value or value.get("used_percent") is None:
-        return "unknown"
-    left = f"{100 - value['used_percent']:g}%"
-    seconds = value.get("reset_after_seconds")
-    if seconds is None:
-        return left
-    hours, minutes = divmod(max(0, int(seconds)) // 60, 60)
-    return f"{left} (resets in {hours}h {minutes}m)"
+def account_email(data):
+    # Read only the display claim. Authentication is left to the vendor.
+    tokens = data.get("tokens") or {}
+    if not tokens and data.get("OPENAI_API_KEY"):
+        return "API key"
+    try:
+        payload = tokens["id_token"].split(".")[1]
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+        email = claims.get("email")
+        if isinstance(email, str) and "@" in email:
+            return email
+    except (ValueError, AttributeError, IndexError, KeyError, TypeError):
+        pass
+    return "email unavailable"
 
 
-def quota(raw):
-    tokens = json.loads(raw).get("tokens") or {}
+def windows(data):
+    limits = data.get("rate_limit") or {}
+    result = []
+    # Position alone does not identify the duration. A single weekly window
+    # may be primary, for example.
+    keys = ["primary_window", "secondary_window"]
+    keys.extend(key for key in limits if key not in keys)
+    for key in keys:
+        value = limits.get(key)
+        if not key.endswith("_window") or not isinstance(value, dict) or not value:
+            continue
+        label = value.get("window") or value.get("period") or value.get("window_type")
+        if not label and key not in ("primary_window", "secondary_window"):
+            label = key.removesuffix("_window")
+        label = period(label, value.get("limit_window_seconds"))
+        used = number(value.get("used_percent"))
+        left = (
+            100 - used if used is not None else number(value.get("remaining_percent"))
+        )
+        reset = number(value.get("reset_after_seconds"))
+        if reset is None:
+            reset = seconds_until(value.get("reset_at"))
+        result.append(limit(label, left, reset))
+    return result or ["Quota unavailable"]
+
+
+def quota(data):
+    tokens = data.get("tokens") or {}
     if not tokens.get("access_token") or not tokens.get("account_id"):
         raise ValueError("Quota requires a ChatGPT login")
     req = urllib.request.Request(
@@ -109,31 +154,41 @@ def quota(raw):
         },
     )
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=12) as response:
-        limits = json.load(response).get("rate_limit") or {}
-    return f"5h left {window(limits.get('primary_window'))} | week left {window(limits.get('secondary_window'))}"
+        return windows(json.load(response))
 
 
 def show(usage, names):
-    files = [profile(names[0])] if names else sorted(ACCOUNTS.glob("*.json"))
+    files = (
+        [profile(names[0])]
+        if names
+        else sorted(ACCOUNTS.glob("*.json"), key=lambda p: order(p.stem))
+    )
     if not files:
         print("No saved accounts. Run codex-use save 1 or codex-use login 1.")
         return 0
     active = (
         ACTIVE.read_bytes() if ACTIVE.is_file() and not ACTIVE.is_symlink() else None
     )
-    failed = False
-    for path in files:
+
+    def report(path):
+        email, selected = "email unavailable", False
         try:
             raw = read_auth(path)
-            label = f"* {path.stem} (active)" if raw == active else f"  {path.stem}"
-            print(f"{label}  {quota(raw)}" if usage else label)
+            selected = raw == active
+            data = json.loads(raw)
+            email = account_email(data)
+            limits = quota(data) if usage else []
+            return row(path.stem, email, selected, limits), True
         except urllib.error.HTTPError as exc:
-            print(f"  {path.stem}  HTTP {exc.code}")
-            failed = True
+            error = f"HTTP {exc.code}"
         except (OSError, ValueError, AttributeError, TypeError):
-            print(f"  {path.stem}  Could not read profile or usage.")
-            failed = True
-    return int(failed)
+            error = "Quota unavailable" if usage else "Profile unavailable"
+        return row(path.stem, email, selected, [error]), False
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(report, files))
+    print_rows([entry for entry, _ in results])
+    return int(any(not ok for _, ok in results))
 
 
 def main(args):
