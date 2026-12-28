@@ -16,7 +16,7 @@
   <img src="docs/dashboard-light.png" alt="CLI Accounts dashboard with two active profiles, color-coded remaining quota and reset countdowns for Codex and Antigravity" width="100%">
 </picture>
 
-<sub>Try <code>cli-accounts demo</code> for this preview with fictional profiles. No sign-in or network access needed.</sub>
+<sub>Terminal screenshot of <code>cli-accounts demo</code> using fictional profiles. Run it locally without signing in.</sub>
 
 </div>
 
