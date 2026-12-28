@@ -55,15 +55,23 @@ For completion, source `~/.local/share/cli-accounts/bash` or `~/.local/share/cli
 
 ## Switch accounts
 
-If you're already signed in to Codex, **save your current login before switching**. Antigravity automatically uses your regular login as profile `1`. Skip any profile you already have.
+### First-time setup
 
-```sh
-codex-use save 1
-codex-use login work
-agy-use login work
-```
+Suppose you already use a personal account and want to add a work account. Here, `1` means personal and `work` is a profile name you choose. You can use `2` instead of `work`. Codex and Antigravity keep separate lists, even when the names match.
 
-If you're signed out, start with `codex-use login 1` or `agy-use login 1`. Each login goes through its vendor. Use `agy-use login work --no-browser` for manual sign-in or `codex-use login work --device-auth` for Codex device login.
+| Command | What it does |
+| --- | --- |
+| `codex-use save 1` | Copies your current Codex login into profile `1` so you can switch back later. No sign-in is needed. Skip this if you already saved that login. |
+| `codex-use login work` | Starts a new Codex sign-in. Choose your work account to save it as the Codex profile `work`. |
+| `agy-use login work` | Opens Google sign-in for Antigravity. Choose your work Google account to save it as the Antigravity profile `work`. Your regular Antigravity login is already profile `1`. |
+
+**Adding a profile leaves your current selection unchanged.** To use the new Codex account, run `codex-use work`, then `codex`. For Antigravity, run `agy-use work`, then `agy`. Switch back with `codex-use 1` or `agy-use 1`.
+
+Already saved your work account as `2`? Use `codex-use alias 2 work` or `agy-use alias 2 work` to give it a shortcut without signing in again.
+
+If you're signed out, start with `codex-use login 1` or `agy-use login 1`. Use `agy-use login work --no-browser` for manual sign-in or `codex-use login work --device-auth` for Codex device login.
+
+### Everyday commands
 
 | I want to… | Codex | Antigravity |
 | --- | --- | --- |
