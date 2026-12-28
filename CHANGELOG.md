@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Removed `--switch-only` from both helpers. Use `codex-use NAME` or `agy-use NAME` to switch without launching a chat. Add `--restart` to restart the server.
+
 ## 1.0.0
 
 First versioned release of CLI Accounts for Linux.

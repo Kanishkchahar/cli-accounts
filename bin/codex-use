@@ -245,7 +245,7 @@ def main(args):
             )
             if set(rest[1:]) <= allowed:
                 return add(command, rest[0], rest[1:])
-        if command in RESERVED or rest not in ([], ["--restart"], ["--switch-only"]):
+        if command in RESERVED or rest not in ([], ["--restart"]):
             raise SystemExit(__doc__)
         command = STORE.resolve(command)
         raw = read_auth(profile(command))

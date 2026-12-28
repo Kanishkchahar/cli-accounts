@@ -164,6 +164,16 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.call("agy", "--continue"), "2 --continue")
         self.assertEqual(self.call("codex", "resume"), "launched codex 2 resume")
 
+    def test_removed_switch_only_flag_preserves_selection(self):
+        self.call("setup", "install")
+        for tool in ("agy", "codex"):
+            with self.subTest(tool=tool):
+                helper = tool + "-use"
+                self.call("setup", "add", tool, "2", "3")
+                self.call(helper, "2")
+                self.call(helper, "3", "--switch-only", fail=True)
+                self.assertIn("* 2", self.call(helper, "list"))
+
     def test_shell_opened_before_install(self):
         self.call("setup", "install", "agy")
         self.call("agy-use", "login", "2")

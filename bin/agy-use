@@ -325,11 +325,7 @@ def main(args):
             write_name(ALIASES / name, active)
             print(f"{name} now refers to profile {active}.")
             return
-        if cmd in RESERVED or rest not in (
-            [],
-            ["--restart"],
-            ["--switch-only"],
-        ):
+        if cmd in RESERVED or rest not in ([], ["--restart"]):
             raise SystemExit(__doc__)
         target = resolve(cmd)
         ok, message = check(target, "login", "--status")
