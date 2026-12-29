@@ -4,6 +4,10 @@
   codex-use login NAME [--replace] [--device-auth]
   codex-use save NAME [--replace]
   codex-use                          Pick a profile with arrow keys
+  codex-use current [--json]          Print the selected profile name
+  codex-use -                         Return to the previous profile
+  codex-use pick [--private]          Search and view quotas
+  codex-use doctor --fix              Restrict local profile permissions
   codex-use alias NAME LABEL          Add a shortcut
   codex-use rename OLD NEW            Keep the login under a new name
   codex-use remove NAME               Remove an inactive profile or alias
@@ -16,7 +20,7 @@
 Save the current sign-in before switching for the first time.
 Switching restarts the daemon by default and may interrupt running work.
 The explicit --restart flag still works.
-Use --json with list, quota or doctor. Switching never opens codex.
+Use --json, --active, --private or --search TEXT with list, quota or doctor. Switching never opens codex.
 """
 
 import base64
@@ -32,7 +36,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from cli_accounts_core import RESERVED, Store, dispatch
+from cli_accounts_core import RESERVED, Store, dispatch, login_key, new_name
 from cli_accounts_display import (
     limit,
     number,
@@ -53,10 +57,10 @@ def read_auth(path):
         raise ValueError(f"Expected a regular login file at {path}")
     raw = path.read_bytes()
     data = json.loads(raw)
-    if not isinstance(data, dict) or not (
-        data.get("tokens") or data.get("OPENAI_API_KEY")
-    ):
-        raise ValueError(f"Unrecognized login in {path}")
+    try:
+        login_key(data)
+    except (ValueError, AttributeError):
+        raise ValueError(f"Unrecognized login in {path}") from None
     return raw
 
 
@@ -77,7 +81,7 @@ def write_auth(dest, raw, replace):
 
 
 def add(command, name, flags):
-    dest = profile(name)
+    dest = profile(new_name(name))
     if name in STORE.links():
         raise SystemExit("Choose a profile name, not an alias.")
     replace = "--replace" in flags
@@ -92,6 +96,11 @@ def add(command, name, flags):
                 args.append("--device-auth")
             subprocess.run(args, env=dict(os.environ, CODEX_HOME=home), check=True)
             raw = read_auth(Path(home) / "auth.json")
+    duplicates = [n for n in STORE.matching(login_key(json.loads(raw))) if n != name]
+    if duplicates:
+        raise SystemExit(
+            f"Login already saved as {duplicates[0]}. Use codex-use alias {duplicates[0]} {name} for a shortcut."
+        )
     write_auth(dest, raw, replace)
     print(f"Saved profile {name}.")
 
@@ -189,9 +198,7 @@ def diagnose(path, data):
 
 def reports(mode, names):
     links = STORE.links()
-    active = (
-        ACTIVE.read_bytes() if ACTIVE.is_file() and not ACTIVE.is_symlink() else None
-    )
+    active = STORE.active()
 
     def report(name):
         path = profile(name)
@@ -201,8 +208,12 @@ def reports(mode, names):
         error = health = None
         try:
             raw = read_auth(path)
-            selected = raw == active
+            selected = name == active
             data = json.loads(raw)
+            if selected and mode in ("quota", "doctor"):
+                live = json.loads(read_auth(ACTIVE))
+                if login_key(live) == login_key(data):
+                    data = live
             email = account_email(data)
             if mode == "quota":
                 limits = quota(data)
@@ -211,6 +222,8 @@ def reports(mode, names):
                     error = "Quota unavailable"
             if mode == "doctor":
                 health = diagnose(path, data)
+                if selected and ACTIVE.stat().st_mode & 0o077:
+                    health = "Active login permissions are too broad"
                 if health not in (
                     "OK",
                     "API key present (not verified)",
@@ -248,9 +261,11 @@ def main(args):
                 return add(command, rest[0], rest[1:])
         if command in RESERVED or rest not in ([], ["--restart"], ["--no-restart"]):
             raise SystemExit(__doc__)
-        command = STORE.resolve(command)
+        command = STORE.switch_target(command)
+        old = STORE.active()
         raw = read_auth(profile(command))
         write_auth(ACTIVE, raw, True)
+        STORE.remember(old, command)
     os.umask(original_umask)
     if rest == ["--no-restart"]:
         print(f"Selected profile {command} for new Codex sessions.")

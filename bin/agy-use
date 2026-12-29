@@ -2,6 +2,10 @@
 """Switch Antigravity CLI profiles without exporting keyring credentials.
 
   agy-use                          Pick a profile with arrow keys
+  agy-use current [--json]          Print the selected profile name
+  agy-use -                         Return to the previous profile
+  agy-use pick [--private]          Search and view quotas
+  agy-use doctor --fix              Restrict local profile permissions
   agy-use alias NAME LABEL          Add a shortcut
   agy-use rename OLD NEW            Keep the login under a new name
   agy-use remove NAME               Remove an inactive profile or alias
@@ -17,7 +21,7 @@ Profile 1 follows the original agy sign-in. Extra profiles use private homes
 with file-based sign-in, separate settings, servers and conversation history.
 Existing sessions stay on their original profile. Use agy-use login NAME to
 sign in again after signing out. Aliases share the same sign-in and sign-out.
-Use --json with list, quota or doctor. Switching never opens agy.
+Use --json, --active, --private or --search TEXT with list, quota or doctor. Switching never opens agy.
 """
 
 import json
@@ -31,7 +35,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from cli_accounts_core import RESERVED, Store, dispatch, read_name, validate, write_name
+from cli_accounts_core import RESERVED, Store, dispatch, new_name, read_name, write_name
 from cli_accounts_display import (
     clean,
     limit,
@@ -312,9 +316,9 @@ def main(args):
         if cmd in ("alias", "rename", "remove"):
             return STORE.edit(cmd, rest)
         if cmd == "login" and rest and rest[1:] in ([], ["--no-browser"]):
-            return login(validate(rest[0]), rest[1:])
+            return login(new_name(rest[0]), rest[1:])
         if cmd == "save" and len(rest) == 1:
-            name = validate(rest[0])
+            name = new_name(rest[0])
             active = resolve(read_name(ACTIVE, "1"))
             if (
                 name in STORE.names()
@@ -327,11 +331,13 @@ def main(args):
             return
         if cmd in RESERVED or rest not in ([], ["--restart"]):
             raise SystemExit(__doc__)
-        target = resolve(cmd)
+        target = STORE.switch_target(cmd)
+        old = STORE.active()
         ok, message = check(target, "login", "--status")
         if not ok:
             raise SystemExit(f"Selection unchanged. {message}")
         write_name(ACTIVE, target)
+        STORE.remember(old, target)
     os.umask(original_umask)
     report_selection(target)
     if rest == ["--restart"]:

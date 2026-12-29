@@ -169,6 +169,23 @@ def guided():
     if choice not in (*TOOLS, "both"):
         raise SystemExit("Choose agy, codex or both.")
     tools = TOOLS if choice == "both" else [choice]
+    available = []
+    for tool in tools:
+        candidates = [BIN / tool, *(Path(d) / tool for d in os.get_exec_path())]
+        if any(
+            path.is_file()
+            and os.access(path, os.X_OK)
+            and path.resolve() != SHIM.resolve()
+            for path in candidates
+        ):
+            available.append(tool)
+        else:
+            print(f"Skipping {tool}. Install the vendor CLI first.")
+    if not available:
+        raise SystemExit(
+            "No selected vendor CLI found. Use ./setup install to install helpers only."
+        )
+    tools = available
     install(tools, "auto", False)
     for tool in tools:
         print(f"\n{tool} profiles", flush=True)

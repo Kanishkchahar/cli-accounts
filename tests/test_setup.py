@@ -331,10 +331,159 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
         self.assertEqual((self.codex / "accounts/2.json").read_bytes(), saved)
         self.assertIn("restarted", self.call("codex-use", "1", "--restart"))
         self.assertNotEqual(active.read_bytes(), saved)
+        self.call("codex-use", "save", "work", fail=True)
+        self.assertFalse((self.codex / "accounts/work.json").exists())
+        self.call("codex-use", "alias", "1", "work")
+        self.assertIn("[work]", self.call("codex-use", "list"))
+
+    def test_refresh_and_duplicate_protection(self):
+        self.call("setup", "install", "codex")
+        auth = self.codex / "auth.json"
+        tokens = {"account_id": "shared", "access_token": "first"}
+        auth.write_text(json.dumps({"tokens": tokens}))
         self.call("codex-use", "save", "work")
-        self.assertEqual(
-            (self.codex / "accounts/work.json").read_bytes(), active.read_bytes()
+        tokens["access_token"] = "refreshed"
+        auth.write_text(json.dumps({"tokens": tokens}, indent=4))
+        self.assertEqual(self.call("codex-use", "current"), "work")
+        self.call("codex-use", "remove", "work", "--yes", fail=True)
+        self.call("codex-use", "save", "again", fail=True)
+        self.call("codex-use", "save", "work", "--replace")
+        shutil.copy(auth, self.codex / "accounts/legacy.json")
+        rows = json.loads(self.call("codex-use", "list", "--json"))
+        self.assertEqual(sum(row["active"] for row in rows), 1)
+        for name in ("legacy", "work"):
+            self.call("codex-use", "remove", name, "--yes", fail=True)
+        auth.write_text("{")
+        self.call("codex-use", "remove", "work", "--yes", fail=True)
+
+    def test_shared_workspace_users(self):
+        self.call("setup", "install", "codex")
+        for name in ("one", "two"):
+            payload = base64.urlsafe_b64encode(
+                json.dumps({"sub": name}).encode()
+            ).decode()
+            (self.codex / "auth.json").write_text(
+                json.dumps(
+                    {
+                        "tokens": {
+                            "account_id": "workspace",
+                            "id_token": f"x.{payload}.y",
+                        }
+                    }
+                )
+            )
+            self.call("codex-use", "save", name)
+            self.assertEqual(self.call("codex-use", "current"), name)
+
+    def test_legacy_current_profile(self):
+        self.call("setup", "install")
+        for tool in ("agy", "codex"):
+            cmd = tool + "-use"
+            self.call(cmd, "login", "current", fail=True)
+            self.call(cmd, "login", "old")
+            self.call(cmd, "alias", "old", "current", fail=True)
+            if tool == "agy":
+                base = self.data / "profiles"
+                (base / "old").rename(base / "current")
+                (self.data / "active").write_text("current")
+            else:
+                self.call(cmd, "old")
+                base = self.codex / "accounts"
+                (base / "old.json").rename(base / "current.json")
+            self.call(cmd, "rename", "current", "restored")
+            self.assertEqual(self.call(cmd, "current"), "restored")
+
+    def test_previous_profile(self):
+        self.call("setup", "install")
+        for tool in ("codex", "agy"):
+            cmd = tool + "-use"
+            self.call(cmd, "-", fail=True)
+            self.call("setup", "add", tool, "2", "3")
+            self.call(cmd, "2")
+            self.call(cmd, "3")
+            self.call(cmd, "3")
+            self.call(cmd, "rename", "2", "other")
+            self.call(cmd, "-")
+            self.assertEqual(json.loads(self.call(cmd, "current", "--json")), "other")
+            self.call(cmd, "-")
+            self.assertEqual(self.call(cmd, "current"), "3")
+            self.call(cmd, "remove", "other", "--yes")
+            self.call(cmd, "-", fail=True)
+
+    def test_private_filters(self):
+        self.call("setup", "install")
+        self.call("agy-use", "login", "2")
+        self.call("agy-use", "alias", "2", "Office")
+        for query in ("offi", "user+2@", "2"):
+            output = self.call(
+                "cli-accounts", "list", "--search", query, "--private", "--json"
+            )
+            self.assertNotIn("@", output)
+            rows = json.loads(output)["agy"]
+            self.assertEqual([e["name"] for e in rows], ["2"])
+            self.assertIsNone(rows[0]["email"])
+        self.assertNotIn("Office", self.call("agy-use", "list", "--active"))
+        self.assertNotIn(
+            "@", self.call("agy-use", "quota", "--private", QUOTA="hello@example.org")
         )
+        self.assertNotIn("@", self.call("cli-accounts", "demo", "--private"))
+        rows = json.loads(self.call("cli-accounts", "demo", "--active", "--json"))
+        self.assertEqual([len(v) for v in rows.values()], [1, 1])
+        self.call("cli-accounts", "--watch", "--json", fail=True)
+        self.call("cli-accounts", "doctor", "--fix", "--active", fail=True)
+
+    def test_doctor_repairs(self):
+        self.call("setup", "install")
+        self.call("codex-use", "login", "2")
+        self.call("codex-use", "2")
+        self.call("agy-use", "login", "2")
+        files = [self.codex / "accounts/2.json", self.codex / "auth.json"]
+        folders = [self.codex / "accounts", self.data / "profiles/2"]
+        outside = self.home / "unrelated"
+        outside.touch()
+        outside.chmod(0o644)
+        (self.codex / "accounts/link.json").symlink_to(outside)
+        for path in files + folders:
+            path.chmod(0o755)
+        self.call("cli-accounts", "doctor", fail=True)
+        self.call("cli-accounts", "doctor", "--fix")
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
+        for path in files + folders:
+            self.assertEqual(
+                path.stat().st_mode & 0o777, 0o600 if path in files else 0o700
+            )
+
+    def test_guided_missing_provider(self):
+        (self.bin / "agy").unlink()
+        output = self.call("setup", stdin="both\n\nwork\n")
+        self.assertIn("Skipping agy", output)
+        self.assertFalse((self.bin / "agy-use").exists())
+        self.assertIn("work", self.call("codex-use", "list"))
+
+    def test_completion_flags(self):
+        self.call("setup", "install")
+        for args, flag in [
+            (("login", "work"), "--replace"),
+            (("save", "work"), "--replace"),
+            (("remove", "work"), "--yes"),
+            (("doctor",), "--fix"),
+        ]:
+            self.assertIn(flag, self.call("codex-use", "completion", *args))
+        self.assertNotIn(
+            "--replace", self.call("agy-use", "completion", "login", "work")
+        )
+        for shell, cmd in (
+            (
+                "bash",
+                'source ~/.local/share/cli-accounts/bash; COMP_WORDS=(cli-accounts update --); COMP_CWORD=2; _cli_accounts_complete; echo "${COMPREPLY[@]}"',
+            ),
+            (
+                "zsh",
+                'source ~/.local/share/cli-accounts/zsh; words=(cli-accounts update --); CURRENT=3; compadd() { print -l "$@"; }; _cli_accounts_complete',
+            ),
+        ):
+            if shutil.which(shell):
+                self.assertIn("--check", self.call(shell, "-fc", cmd))
 
     def test_bad_names(self):
         self.call("setup", "install")
@@ -425,24 +574,34 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
         self.call("setup", "install")
         self.call("setup", "add", "agy", "2")
 
-        def pick(keys):
+        def pick(keys, program=("agy-use",), wait_for=b"cancel", refresh=False):
             master, slave = pty.openpty()
             try:
                 with subprocess.Popen(
-                    ["agy-use"],
+                    list(program),
                     stdin=slave,
                     stdout=slave,
                     stderr=slave,
-                    env=self.env,
+                    env=self.env | {"QUOTA": "Gemini Models\tWeekly\t87%"},
                     cwd=self.home,
                 ) as proc:
                     try:
                         screen = b""
-                        while b"cancel" not in screen:
+                        while wait_for not in screen:
                             self.assertTrue(
                                 select.select([master], [], [], 4)[0], screen
                             )
                             screen += os.read(master, 4096)
+                        if "--private" in program:
+                            self.assertNotIn(b"@", screen)
+                        if refresh:
+                            os.write(master, b"r")
+                            screen = b""
+                            while wait_for not in screen:
+                                self.assertTrue(
+                                    select.select([master], [], [], 4)[0], screen
+                                )
+                                screen += os.read(master, 4096)
                         os.write(master, keys)
                         self.assertEqual(proc.wait(timeout=5), 0)
                     finally:
@@ -456,6 +615,11 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
         self.assertEqual(self.call("agy"), "2")
         pick(b"\x1b[A\x1b")
         self.assertEqual(self.call("agy"), "2")
+
+        self.call("agy-use", "alias", "1", "personal")
+        pick(b"/pers\r", ("agy-use", "pick", "--private"), b"87%", True)
+        self.assertEqual(self.call("agy-use", "current"), "1")
+        pick(b"q", ("cli-accounts", "demo", "--watch", "--private"), b"83%", True)
 
     def test_quota_colors(self):
         self.call("setup", "install")
@@ -479,6 +643,20 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
             COLUMNS="120",
         )
         self.assertNotIn("\x1b[", simple)
+
+    def test_narrow_terminal(self):
+        self.call("setup", "install")
+        text = self.call(
+            "script",
+            "-qec",
+            "cli-accounts demo --private",
+            "/dev/null",
+            NO_COLOR="1",
+            COLUMNS="44",
+        )
+        self.assertLessEqual(max(map(len, text.splitlines())), 44)
+        for value in ("83%", "65%", "34%", "48%", "12%", "92%", "47%"):
+            self.assertIn(value, text)
 
     def test_update_local_release(self):
         # Redirect Git to a local disposable release. No external requests.
@@ -522,6 +700,12 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
             "url." + repo.as_uri() + ".insteadOf",
             "https://github.com/Kanishkchahar/cli-accounts.git",
         )
+        before = self.call("cli-accounts", "--version")
+        available = self.call(
+            "cli-accounts", "update", "--check", GIT_ALLOW_PROTOCOL="file"
+        )
+        self.assertIn("99.0.0 available", available)
+        self.assertEqual(self.call("cli-accounts", "--version"), before)
         self.call("cli-accounts", "update", GIT_ALLOW_PROTOCOL="file")
         self.assertEqual(self.call("cli-accounts", "--version"), "99.0.0")
         self.assertFalse((self.bin / "agy-use").exists())

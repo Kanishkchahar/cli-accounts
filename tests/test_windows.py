@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 with patch.object(sys, "path", [str(BIN), *sys.path]):
-    from cli_accounts_display import plain
+    from cli_accounts_display import plain, terminal_size
 
     raw_windows = runpy.run_path(str(BIN / "codex-use"))["windows"]
     raw_agy_usage = runpy.run_path(str(BIN / "agy-use"))["format_usage"]
@@ -21,6 +21,14 @@ def windows(doc):
 
 def agy_usage(doc):
     return [plain(item) for item in raw_agy_usage(doc)]
+
+
+class TerminalSizeTest(unittest.TestCase):
+    def test_uninitialized_pty_dimensions(self):
+        with patch("shutil.get_terminal_size", return_value=(0, 0)):
+            self.assertEqual(terminal_size(), (80, 24))
+        with patch("shutil.get_terminal_size", return_value=(44, 0)):
+            self.assertEqual(terminal_size(), (44, 24))
 
 
 class QuotaWindowsTest(unittest.TestCase):

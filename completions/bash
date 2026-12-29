@@ -1,8 +1,16 @@
 _cli_accounts_complete() {
+    local -a choices
     local curr="${COMP_WORDS[COMP_CWORD]}" item
     COMPREPLY=()
     if [[ ${COMP_WORDS[0]} == cli-accounts ]]; then
-        for item in list quota doctor demo update uninstall --json --help --version; do
+        choices=(list quota doctor demo update uninstall --json --private --active --search --watch --help --version)
+        case "${COMP_WORDS[1]}" in
+            doctor) choices=(--json --private --active --search --fix) ;;
+            update) choices=(--check) ;;
+            list) choices=(--json --private --active --search) ;;
+            demo|quota) choices=(--json --private --active --search --watch) ;;
+        esac
+        for item in "${choices[@]}"; do
             [[ $item == "$curr"* ]] && COMPREPLY+=("$item")
         done
     else

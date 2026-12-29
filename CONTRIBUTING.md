@@ -5,13 +5,15 @@ Use a feature branch and a disposable home for experiments. Use fictional addres
 ## Run the checks
 
 ```sh
+ruff check .
+ruff format --check .
 python3 -m unittest discover -s tests -v
 bash -n completions/bash
 zsh -n completions/zsh
 ./bin/cli-accounts demo
 ```
 
-The tests create private temporary homes, fake vendor binaries and a local Git release. They do not require API keys or vendor logins. Optional formatting checks use Ruff.
+The tests create private temporary homes, fake vendor binaries and a local Git release. They do not require API keys or vendor logins. CI runs Ruff for linting and formatting. The helpers themselves use only the Python standard library.
 
 ## Before opening a pull request
 
@@ -23,3 +25,12 @@ The tests create private temporary homes, fake vendor binaries and a local Git r
 - Keep profile data and generated login artifacts outside the checkout.
 
 If you find a potential security issue, avoid posting private data on a public issue. Use GitHub private vulnerability reporting if available, or contact the maintainer privately.
+
+## Prepare a Linux release
+
+1. Summarize user-facing changes under `## Unreleased` in `CHANGELOG.md`.
+2. Run `python3 scripts/release.py vX.Y.Z` with the next stable version. It updates the Python version constant and moves the notes into a versioned section. If that section of unreleased notes is empty, it uses commit subjects since the previous release tag. Review these for clarity and private information.
+3. Review `python3 scripts/release.py vX.Y.Z --notes`, run the checks and commit the version and changelog together.
+4. When ready to publish, tag the reviewed commit and push the matching tag. GitHub Actions verifies the tag, version and changelog, then publishes a GitHub release after the Linux tests and lint checks pass. The release includes the changelog entry and generated GitHub notes.
+
+The updater discovers stable Git tags directly, so a pushed version tag is visible even before the release job finishes.

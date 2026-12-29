@@ -1,7 +1,13 @@
 _cli_accounts_complete() {
     local -a choices previous
     if [[ $words[1] == cli-accounts ]]; then
-        choices=(list quota doctor demo update uninstall --json --help --version)
+        choices=(list quota doctor demo update uninstall --json --private --active --search --watch --help --version)
+        case "$words[2]" in
+            doctor) choices=(--json --private --active --search --fix) ;;
+            update) choices=(--check) ;;
+            list) choices=(--json --private --active --search) ;;
+            demo|quota) choices=(--json --private --active --search --watch) ;;
+        esac
     else
         (( CURRENT > 2 )) && previous=("${words[2,CURRENT-1]}")
         choices=("${(@f)$("$words[1]" completion "${previous[@]}" 2>/dev/null)}")

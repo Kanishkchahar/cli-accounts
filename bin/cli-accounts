@@ -5,29 +5,43 @@
   cli-accounts list             List profiles without fetching usage
   cli-accounts doctor           Check profiles and configuration
   cli-accounts demo             Preview the dashboard with sample data
+  cli-accounts --watch          Refresh quotas every 60 seconds
+  cli-accounts doctor --fix     Restrict local profile permissions
+  cli-accounts update --check   Check for a release without installing
   cli-accounts update           Install the latest stable GitHub release
   cli-accounts uninstall        Remove managed files and preserve logins
   cli-accounts --version        Show the installed version
 
-Add --json for structured reports. Use codex-use or agy-use to pick an account.
+Reports accept --private, --active, --search TEXT and --json. Use codex-use or agy-use to pick an account.
 """
 
 import json
+import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from cli_accounts_core import VERSION
-from cli_accounts_display import color, limit, record, render
+from cli_accounts_core import VERSION, report_parser
+from cli_accounts_display import (
+    color,
+    filtered,
+    limit,
+    record,
+    render,
+    screen,
+    terminal_size,
+)
 
 BIN = Path(__file__).resolve().parent
 REPO = "https://github.com/Kanishkchahar/cli-accounts.git"
 
 
-def update():
+def update(check_only=False):
     with tempfile.TemporaryDirectory(prefix="cli-accounts-update-") as tmp:
         refs = subprocess.check_output(
             ["git", "ls-remote", "--tags", "--refs", REPO, "v*"], text=True
@@ -44,6 +58,11 @@ def update():
             print(f"CLI Accounts {VERSION} is up to date.")
             return
         version, revision = releases[max(releases)]
+        if check_only:
+            print(
+                f"CLI Accounts {version} available (installed {VERSION}). Run cli-accounts update."
+            )
+            return
         subprocess.run(
             [
                 "git",
@@ -110,10 +129,10 @@ def demo():
     }
 
 
-def fetch(tool, mode):
+def fetch(tool, mode, flags):
     try:
         proc = subprocess.run(
-            [BIN / (tool + "-use"), mode, "--json"],
+            [BIN / (tool + "-use"), mode, "--json", *flags],
             text=True,
             capture_output=True,
             timeout=150,
@@ -162,16 +181,55 @@ def dashboard(reports, mode, as_json):
                 "muted",
             )
         )
-        render(rows, mode)
+        if rows:
+            render(rows, mode)
+        else:
+            print("  No matching profiles.")
     if interactive:
         print(
             paint(
                 "\n  ● active     bars show remaining quota     times show when limits reset\n"
-                if mode in ("demo", "quota")
+                if mode in ("demo", "quota") and terminal_size().columns >= 75
                 else "\n  ● active\n",
                 "muted",
             )
         )
+
+
+def watch(args, mode):
+    reports = None
+    status = "Checking profiles…"
+    deadline = 0
+    dirty = True
+    size = None
+    with screen(args) as (fd, refresh):
+        while True:
+            if refresh.proc is None and time.monotonic() >= deadline:
+                refresh.start()
+                status = "Refreshing…"
+                dirty = True
+            result = refresh.read()
+            if result is not None:
+                if isinstance(result, dict):
+                    reports = result
+                    status = time.strftime("Updated %H:%M:%S")
+                else:
+                    status = "Refresh failed"
+                deadline = time.monotonic() + 60
+                dirty = True
+            if dirty or size != terminal_size():
+                size = terminal_size()
+                print("\033[H\033[2J", end="")
+                if reports is not None:
+                    dashboard(reports, mode, False)
+                print("  " + status + "    r refresh    q quit", flush=True)
+                dirty = False
+            if select.select([fd], [], [], 0.15)[0]:
+                key = os.read(fd, 1)
+                if key in (b"q", b"Q", b"\x1b", b"", b"\x04"):
+                    return
+                if key in (b"r", b"R"):
+                    deadline = 0
 
 
 def main(args):
@@ -181,8 +239,8 @@ def main(args):
     if args == ["--version"]:
         print(VERSION)
         return
-    if args == ["update"]:
-        return update()
+    if args in (["update"], ["update", "--check"]):
+        return update("--check" in args)
     if args == ["uninstall"]:
         subprocess.run(
             [
@@ -197,20 +255,47 @@ def main(args):
             check=True,
         )
         return
-    as_json = "--json" in args
-    if as_json:
-        args.remove("--json")
-    mode = args[0] if args else "quota"
-    if mode not in ("list", "quota", "demo", "doctor") or len(args) > 1:
-        raise SystemExit(__doc__)
+    parser = report_parser("dashboard")
+    parser.add_argument(
+        "mode", nargs="?", default="quota", choices=["quota", "list", "demo", "doctor"]
+    )
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--fix", action="store_true")
+    opts = parser.parse_args(args)
+    mode = opts.mode
+    as_json = opts.json
+    if opts.fix and (mode != "doctor" or opts.search is not None or opts.active):
+        parser.error("use doctor --fix without profile filters")
+    if opts.watch:
+        if as_json or mode not in ("quota", "demo"):
+            parser.error("--watch requires terminal quota or demo output")
+        return watch([a for a in args if a != "--watch"], mode)
+    flags = []
+    if opts.private:
+        flags.append("--private")
+    if opts.active:
+        flags.append("--active")
+    if opts.search is not None:
+        flags.append("--search=" + opts.search)
+    if opts.fix:
+        flags.append("--fix")
     tools = [name for name in ("codex", "agy") if (BIN / (name + "-use")).is_file()]
     if mode == "demo":
-        reports = demo()
+        reports = {
+            tool: filtered(
+                [e for e in rows if not opts.active or e["active"]],
+                opts.search,
+                opts.private,
+            )
+            for tool, rows in demo().items()
+        }
     else:
         if sys.stderr.isatty() and not as_json:
             print("  Checking profiles…", file=sys.stderr, end="", flush=True)
         with ThreadPoolExecutor(2) as pool:
-            reports = dict(zip(tools, pool.map(lambda name: fetch(name, mode), tools)))
+            reports = dict(
+                zip(tools, pool.map(lambda name: fetch(name, mode, flags), tools))
+            )
         if sys.stderr.isatty() and not as_json:
             print("\r\033[2K", file=sys.stderr, end="")
     dashboard(reports, mode, as_json)

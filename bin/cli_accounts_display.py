@@ -6,10 +6,15 @@ import os
 import re
 import select
 import shutil
+import signal
+import subprocess
 import sys
+import tempfile
 import termios
+import textwrap
 import time
 import tty
+from contextlib import contextmanager, suppress
 from datetime import datetime
 
 
@@ -221,6 +226,12 @@ def width(text):
     return len(re.sub(r"\033\[[0-9;]*m", "", text))
 
 
+def terminal_size():
+    # Older Python versions can return zero dimensions for a new Linux PTY.
+    columns, lines = shutil.get_terminal_size()
+    return os.terminal_size((columns or 80, lines or 24))
+
+
 def render(entries, mode, columns=None):
     if not entries:
         print("No saved accounts yet.")
@@ -236,7 +247,7 @@ def render(entries, mode, columns=None):
             )
         print_rows(lines)
         return
-    columns = columns or shutil.get_terminal_size().columns
+    columns = columns or terminal_size().columns
     names = min(max(len(e["name"]) for e in entries), max(8, columns // 4))
 
     def details(e, bar):
@@ -261,21 +272,27 @@ def render(entries, mode, columns=None):
     for e, identity, cell in zip(entries, identities, cells):
         label = clip(e["name"], names).ljust(names)
         prefix = color("● " + label, "accent") if e["active"] else "  " + label
-        if width(cell) > columns - names - emails - 7 and e["limits"]:
-            short = []
-            for item in e["limits"]:
-                label = {
-                    "Weekly": "Wk",
-                    "Daily": "Day",
-                    "Monthly": "Mo",
-                    "Hourly": "Hr",
-                }.get(item["label"], item["label"])
-                short.append(
-                    gauge({**item, "label": label}, 0)
-                    .replace("  ", " ")
-                    .replace("  ", " ")
-                )
-            cell = " | ".join(short)
+        # Stack the meters instead of wrapping a row in the middle of a value.
+        if width(cell) > room - emails:
+            print(prefix + "  " + clip(identity, max(1, columns - names - 5)))
+            pieces = [gauge(item, 0).strip() for item in e["limits"]]
+            pieces.extend(e["notes"])
+            if e["error"] or e["health"]:
+                pieces.append(e["error"] or e["health"])
+            line = ""
+            for piece in pieces:
+                if line and width(line) + width(piece) + 6 > columns:
+                    print("   " + line)
+                    line = ""
+                if width(piece) > columns - 3:
+                    plain_text = re.sub(r"\033\[[0-9;]*m", "", piece)
+                    for part in textwrap.wrap(plain_text, max(1, columns - 3)):
+                        print("   " + part)
+                else:
+                    line += ("   " if line else "") + piece
+            if line:
+                print("   " + line)
+            continue
         if not cell and e["active"]:
             cell = color("active", "accent")
         print(
@@ -293,57 +310,200 @@ def output(entries, mode, as_json):
     return int(any(e["error"] for e in entries))
 
 
-def picker(entries, tool):
+def filtered(entries, search=None, private=False):
+    """Filter on the original identity before redacting all displayed fields."""
+
+    def redact(value):
+        if isinstance(value, str):
+            return re.sub(r"[^\s@]+@[^\s@]+", "[hidden]", value)
+        if isinstance(value, list):
+            return [redact(v) for v in value]
+        if isinstance(value, dict):
+            return {key: redact(v) for key, v in value.items()}
+        return value
+
+    result = []
+    for e in entries:
+        fields = [e["name"], e["identity"], *e["aliases"]]
+        if search and not any(search.casefold() in v.casefold() for v in fields):
+            continue
+        if private:
+            e = redact(e)
+            if e["email"]:
+                e.update(email=None, identity="[hidden]")
+        result.append(e)
+    return result
+
+
+@contextmanager
+def screen(args):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise SystemExit("Run in a terminal to pick a profile, or pass its name.")
-    if not entries:
-        raise SystemExit(f"No profiles. Run {tool}-use login 1.")
-    index = next((i for i, e in enumerate(entries) if e["active"]), 0)
+        raise SystemExit("Interactive mode requires a terminal.")
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     try:
         tty.setcbreak(fd)
-        print("\033[?1049h\033[?25l", end="")
-        while True:
-            cols, lines = shutil.get_terminal_size()
-            size = max(1, lines - 5)
-            start = max(0, min(index - size // 2, len(entries) - size))
-            print(
-                "\033[H\033[2J"
-                + color(f"  {tool.upper()}    Select an account", "title")
-                + "\n"
-            )
-            for i in range(start, min(len(entries), start + size)):
-                e = entries[i]
-                label = (
-                    "› " if i == index else "  "
-                ) + f"{e['name']:<9}  {e['identity']}"
-                if e["aliases"]:
-                    label += " [" + ", ".join(e["aliases"]) + "]"
-                if e["active"]:
-                    label += "  ● active"
-                label = clip(label, max(1, cols - 2))
-                print(color(label, "accent") if i == index else label)
-            print(
-                color("\n  ↑ ↓  move    enter  select    esc  cancel", "muted"),
-                end="",
-                flush=True,
-            )
-            key = os.read(fd, 1)
-            if key == b"\x1b":
-                if not select.select([fd], [], [], 0.15)[0]:
-                    return None
-                if os.read(fd, 1) not in (b"[", b"O"):
-                    return None
-                key = os.read(fd, 1)
-            if key in (b"A", b"k"):
-                index = (index - 1) % len(entries)
-            elif key in (b"B", b"j"):
-                index = (index + 1) % len(entries)
-            elif key in (b"\r", b"\n"):
-                return entries[index]["name"]
-            elif key in (b"", b"q", b"\x04"):
-                return None
+        print("\033[?1049h\033[?25l", end="", flush=True)
+        with tempfile.TemporaryFile() as out:
+            refresh = Refresh(args, out)
+            try:
+                yield fd, refresh
+            finally:
+                refresh.close()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         print("\033[?25h\033[?1049l", end="", flush=True)
+
+
+class Refresh:
+    """Read a JSON report without blocking keys or leaving vendor checks running."""
+
+    def __init__(self, args, out):
+        self.out = out
+        self.args = args
+        self.proc = None
+
+    def start(self):
+        if self.proc is not None:
+            return
+        self.out.seek(0)
+        self.out.truncate()
+        self.proc = subprocess.Popen(
+            [sys.executable, os.path.abspath(sys.argv[0]), *self.args, "--json"],
+            stdin=subprocess.DEVNULL,
+            stdout=self.out,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.deadline = time.monotonic() + 155
+
+    def read(self):
+        if self.proc is None:
+            return None
+        if self.proc.poll() is None:
+            if time.monotonic() < self.deadline:
+                return None
+            self.close()
+            return False
+        try:
+            self.out.seek(0)
+            return json.load(self.out)
+        except ValueError:
+            return False
+        finally:
+            self.close()
+
+    def close(self):
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+            self.proc.wait()
+            self.proc = None
+
+
+def picker_line(e, selected, cols):
+    marker = ("› " if selected else "  ") + ("● " if e["active"] else "  ")
+    label = e["name"]
+    if e["aliases"]:
+        label += " [" + ", ".join(e["aliases"]) + "]"
+    if e["identity"]:
+        label += "  " + e["identity"]
+    meters = ""
+    for bar in (8, 0):
+        meters = "  ".join(gauge(dict(v, reset_seconds=None), bar) for v in e["limits"])
+        if width(meters) + len(label) + 7 <= cols:
+            break
+    if not meters:
+        meters = color(
+            clip(e["error"] or " ".join(e["notes"]), max(1, cols // 3)), "muted"
+        )
+    if width(meters) + 12 > cols:
+        meters = ""
+    space = max(1, cols - 7 - width(meters))
+    left = clip(marker + clip(label, space).ljust(space), max(1, cols - 1))
+    return color(left, "accent" if selected else "title") + (
+        "  " + meters if meters else ""
+    )
+
+
+def picker(entries, tool, private=False):
+    if not entries:
+        raise SystemExit(f"No profiles. Run {tool}-use login 1.")
+    index = next((i for i, e in enumerate(entries) if e["active"]), 0)
+    query, searching = "", False
+    args = ["quota"] + (["--private"] if private else [])
+    status = "Loading quotas…"
+    dirty = True
+    size = None
+    with screen(args) as (fd, refresh):
+        refresh.start()
+        while True:
+            update = refresh.read()
+            if update is not None:
+                status = "" if isinstance(update, list) else "Quota check failed"
+                if isinstance(update, list):
+                    rows = {e["name"]: e for e in update}
+                    entries = [rows.get(e["name"], e) for e in entries]
+                dirty = True
+            dims = terminal_size()
+            if dirty or size != dims:
+                size = dims
+                cols, lines = dims
+                shown = filtered(entries, query, private)
+                index = min(index, max(0, len(shown) - 1))
+                count = max(1, lines - 6)
+                start = max(0, min(index - count // 2, len(shown) - count))
+                header = f"  {tool.upper()}    Select an account    {status}"
+                body = [
+                    picker_line(e, i == index, cols)
+                    for i, e in enumerate(shown)
+                    if start <= i < start + count
+                ]
+                hint = "  ↑↓ move  enter select  / search  r refresh  esc cancel"
+                if cols < 60:
+                    hint = " ↑↓  enter  / find  r refresh  esc cancel"
+                if searching:
+                    hint = f"  / {query}▏    enter select  esc clear"
+                print("\033[H\033[2J" + color(clip(header, cols - 1), "title") + "\n")
+                print("\n".join(body) or "  No matching profiles")
+                print("\n" + color(clip(hint, cols - 1), "muted"), end="", flush=True)
+                dirty = False
+            if not select.select([fd], [], [], 0.12)[0]:
+                continue
+            key = os.read(fd, 1)
+            dirty = True
+            if key == b"\x1b":
+                if (
+                    select.select([fd], [], [], 0.08)[0]
+                    and os.read(fd, 1) in (b"[", b"O")
+                    and select.select([fd], [], [], 0.08)[0]
+                ):
+                    key = b"arrow" + os.read(fd, 1)
+                if key == b"\x1b":
+                    if not searching:
+                        return None
+                    query, searching, index = "", False, 0
+                    continue
+            if key in (b"", b"\x04"):
+                return None
+            if key in (b"\r", b"\n"):
+                if shown:
+                    return shown[index]["name"]
+            elif key == b"arrowA" or (not searching and key == b"k"):
+                index = (index - 1) % max(1, len(shown))
+            elif key == b"arrowB" or (not searching and key == b"j"):
+                index = (index + 1) % max(1, len(shown))
+            elif searching:
+                if key in (b"\x7f", b"\x08"):
+                    query = query[:-1]
+                elif len(key) == 1 and 32 <= key[0] < 127:
+                    query += key.decode()
+                index = 0
+            elif key == b"/":
+                searching = True
+            elif key in (b"r", b"R"):
+                refresh.start()
+                status = "Refreshing…"
+            elif key == b"q":
+                return None

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.1.0
+
+- Search the account picker with `/` and refresh quotas with `r`. Quota checks run in the background.
+- Print the selected name with `current` or switch back with `-` in either helper.
+- Watch quotas with `cli-accounts --watch`. Reports support `--active`, `--search` and `--private`.
+- Detect Codex logins across formatting changes and token refreshes with stable account identifiers. Guard active profiles against removal and reject duplicate saves.
+- Restrict permissions with `doctor --fix` and preview updates with `update --check`.
+- Skip missing vendor CLIs during guided setup and complete more options in Bash and Zsh.
+- Add an MIT license, automated release notes and Ruff checks.
 - `codex-use NAME` and the Codex picker now restart the app server by default. Use `--no-restart` to skip it. Existing `--restart` commands still work.
 - Removed `--switch-only` from both helpers. Switching never launches a chat. Antigravity still requires `--restart` to restart its server.
 
