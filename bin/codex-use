@@ -101,7 +101,10 @@ def add(command, name, flags):
         raise SystemExit(
             f"Login already saved as {duplicates[0]}. Use codex-use alias {duplicates[0]} {name} for a shortcut."
         )
+    was_active = command == "login" and replace and STORE.active() == name
     write_auth(dest, raw, replace)
+    if was_active:
+        write_auth(ACTIVE, raw, True)
     print(f"Saved profile {name}.")
 
 

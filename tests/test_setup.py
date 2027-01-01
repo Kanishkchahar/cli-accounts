@@ -336,6 +336,19 @@ assert sys.argv[1:] == ["https://example.org/?a=1&b=2"]
         self.call("codex-use", "alias", "1", "work")
         self.assertIn("[work]", self.call("codex-use", "list"))
 
+    def test_codex_login_replace_updates_active(self):
+        self.call("setup", "install", "codex")
+        self.call("setup", "add", "codex", "1", "2")
+        active = self.codex / "auth.json"
+        self.call("codex-use", "1", "--no-restart")
+        old = active.read_bytes()
+        self.call("codex-use", "login", "1", "--replace")
+        updated = (self.codex / "accounts/1.json").read_bytes()
+        self.assertNotEqual(updated, old)
+        self.assertEqual(active.read_bytes(), updated)
+        self.call("codex-use", "login", "2", "--replace")
+        self.assertEqual(active.read_bytes(), updated)
+
     def test_refresh_and_duplicate_protection(self):
         self.call("setup", "install", "codex")
         auth = self.codex / "auth.json"
